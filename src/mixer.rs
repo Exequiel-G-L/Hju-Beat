@@ -44,8 +44,32 @@ pub struct Mixer {
 impl Default for Mixer {
     fn default() -> Self {
         Self {
-            tracks: vec![MixerTrack::new("Drums"), MixerTrack::new("Synth")],
-            master: MixerTrack::new("Master"),
+            tracks: vec![MixerTrack::new("Kick"), MixerTrack::new("Hat")],
+            master: MixerTrack {
+                gain: 1.0,
+                ..MixerTrack::new("Master")
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn center_pan_has_equal_channel_gain() {
+        let track = MixerTrack::new("test");
+        let (left, right) = track.gains();
+        assert!((left - right).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn pan_hard_left_silences_right_channel() {
+        let mut track = MixerTrack::new("test");
+        track.pan = -1.0;
+        let (left, right) = track.gains();
+        assert!(left > 0.0);
+        assert_eq!(right, 0.0);
     }
 }

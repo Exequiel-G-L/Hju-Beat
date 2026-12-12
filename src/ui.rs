@@ -121,8 +121,14 @@ impl eframe::App for HjuBeatApp {
                 for (index, track) in self.mixer.tracks.iter_mut().enumerate() {
                     cols[0].group(|ui| {
                         ui.label(format!("{} · Insert {}", track.name, index + 1));
-                        ui.add(egui::Slider::new(&mut track.gain, 0.0..=1.5).text("Gain"));
-                        ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0).text("Pan"));
+                        let gain =
+                            ui.add(egui::Slider::new(&mut track.gain, 0.0..=1.5).text("Gain"));
+                        let pan = ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0).text("Pan"));
+                        if gain.changed() || pan.changed() {
+                            if let Some(engine) = &mut self.engine {
+                                engine.set_channel_mix(index, track.gain, track.pan);
+                            }
+                        }
                         if ui.button("＋ Add effect slot").clicked() {
                             track.add_slot("Empty slot");
                         }
@@ -131,6 +137,17 @@ impl eframe::App for HjuBeatApp {
                         }
                     });
                 }
+                cols[0].group(|ui| {
+                    ui.label("Master");
+                    let gain = ui.add(
+                        egui::Slider::new(&mut self.mixer.master.gain, 0.0..=1.5).text("Gain"),
+                    );
+                    if gain.changed() {
+                        if let Some(engine) = &mut self.engine {
+                            engine.set_master_gain(self.mixer.master.gain);
+                        }
+                    }
+                });
                 cols[1].heading("Plugin Browser / Piano Roll");
                 cols[1].label(format!("{} plugin module(s) found", self.plugins.len()));
                 for plugin in self.plugins.iter().take(6) {

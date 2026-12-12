@@ -10,6 +10,8 @@ cargo run
 
 Incluye una ventana eframe con Channel Rack de 16 pasos, transporte/BPM, inserts de mixer, piano roll mínimo y descubrimiento de plugins. El callback CPAL sintetiza tonos de prueba según pasos activos. `midir`, `fundsp` y `hound` dejan preparadas las dependencias para MIDI, DSP y WAV.
 
+Los cambios de pasos y los faders de inserts/master se envían al motor por un ring buffer acotado. Las comprobaciones básicas de secuenciación y paneo se ejecutan con `cargo test --workspace`; la compilación se comprueba con `cargo check --workspace`.
+
 ## Estructura
 
 - `src/engine.rs`: salida CPAL, estado de render propio y comandos por ring buffer acotado.
@@ -19,4 +21,3 @@ Incluye una ventana eframe con Channel Rack de 16 pasos, transporte/BPM, inserts
 - `src/ui.rs`, `src/main.rs`: interfaz y entrada de aplicación.
 
 El escaneo reconoce candidatos, pero no implica compatibilidad VST/CLAP: falta integrar adaptadores ABI propios para factory, ciclo de vida, eventos y procesamiento seguro de esos formatos. El motor inicial requiere salida f32 y aún no conecta los controles de UI al hilo de audio.
-

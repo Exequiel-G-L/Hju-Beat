@@ -89,3 +89,26 @@ pub struct Clip {
     pub length_ticks: u64,
     pub pattern_index: usize,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_toggle_changes_only_the_selected_cell() {
+        let mut pattern = StepPattern::default();
+        pattern.toggle(3);
+        assert!(pattern.is_on(3));
+        assert!(!pattern.is_on(2));
+        pattern.toggle(3);
+        assert!(!pattern.is_on(3));
+    }
+
+    #[test]
+    fn clock_advances_fractional_ticks_at_120_bpm() {
+        let clock = MasterClock::default();
+        let advanced = clock.ticks_per_sample() * clock.sample_rate;
+        assert!((advanced - 1920.0).abs() < 0.001);
+        assert!((clock.samples_per_step(4) - 6000.0).abs() < 0.001);
+    }
+}

@@ -18,6 +18,12 @@ pub struct AudioEngine {
 pub enum EngineCommand {
     Play(bool),
     SetBpm(f32),
+    SetChannelMix {
+        channel: usize,
+        gain: f32,
+        pan: f32,
+    },
+    SetMasterGain(f32),
     SetStep {
         channel: usize,
         step: usize,
@@ -36,12 +42,24 @@ impl AudioEngine {
         let playing = Arc::new(AtomicBool::new(false));
         let state_playing = Arc::clone(&playing);
         let (producer, mut consumer) = HeapRb::<EngineCommand>::new(64).split();
+        let mut track_gains = vec![0.8_f32; channels.len()];
+        let mut track_pans = vec![0.0_f32; channels.len()];
+        let mut master_gain = 1.0_f32;
         let mut tick_fraction = 0.0_f64;
         let callback = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
             while let Some(command) = consumer.try_pop() {
                 match command {
                     EngineCommand::Play(v) => state_playing.store(v, Ordering::Relaxed),
                     EngineCommand::SetBpm(v) => clock.bpm = (v as f64).clamp(30.0, 300.0),
+                    EngineCommand::SetChannelMix { channel, gain, pan } => {
+                        if let (Some(track_gain), Some(track_pan)) =
+                            (track_gains.get_mut(channel), track_pans.get_mut(channel))
+                        {
+                            *track_gain = gain.clamp(0.0, 2.0);
+                            *track_pan = pan.clamp(-1.0, 1.0);
+                        }
+                    }
+                    EngineCommand::SetMasterGain(gain) => master_gain = gain.clamp(0.0, 2.0),
                     EngineCommand::SetStep {
                         channel,
                         step,
@@ -56,23 +74,31 @@ impl AudioEngine {
                 }
             }
             for frame in data.chunks_mut(channel_count.max(1)) {
-                let mut sample = 0.0_f32;
+                let (mut left, mut right) = (0.0_f32, 0.0_f32);
                 if state_playing.load(Ordering::Relaxed) {
                     let step =
                         ((tick_fraction as u64 / (crate::sequencer::PPQ as u64 / 4)) % 16) as usize;
-                    for ch in &mut channels {
+                    for (index, ch) in channels.iter_mut().enumerate() {
                         if ch.pattern.is_on(step) {
                             ch.phase +=
                                 std::f32::consts::TAU * ch.frequency / clock.sample_rate as f32;
-                            sample += ch.phase.sin() * ch.gain;
+                            let sample = ch.phase.sin() * ch.gain * track_gains[index];
+                            let pan = track_pans[index];
+                            left += sample * (1.0 - pan).sqrt();
+                            right += sample * (1.0 + pan).sqrt();
                         }
                     }
                     tick_fraction += clock.ticks_per_sample();
                     clock.tick = tick_fraction as u64;
                 }
-                let out = sample.clamp(-1.0, 1.0);
-                for dst in frame.iter_mut() {
-                    *dst = out;
+                for (index, dst) in frame.iter_mut().enumerate() {
+                    *dst = if index == 0 {
+                        (left * master_gain).clamp(-1.0, 1.0)
+                    } else if index == 1 {
+                        (right * master_gain).clamp(-1.0, 1.0)
+                    } else {
+                        ((left + right) * 0.5 * master_gain).clamp(-1.0, 1.0)
+                    };
                 }
             }
         };
@@ -106,6 +132,14 @@ impl AudioEngine {
             step,
             enabled,
         });
+    }
+    pub fn set_channel_mix(&mut self, channel: usize, gain: f32, pan: f32) {
+        let _ = self
+            .commands
+            .try_push(EngineCommand::SetChannelMix { channel, gain, pan });
+    }
+    pub fn set_master_gain(&mut self, gain: f32) {
+        let _ = self.commands.try_push(EngineCommand::SetMasterGain(gain));
     }
 }
 impl Drop for AudioEngine {
