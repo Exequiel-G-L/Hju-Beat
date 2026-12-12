@@ -1,0 +1,22 @@
+# Hjú Beat
+
+Base modular para Hjú System en Rust 2021.
+
+## Ejecutar
+
+```sh
+cargo run
+```
+
+Incluye una ventana eframe con Channel Rack de 16 pasos, transporte/BPM, inserts de mixer, piano roll mínimo y descubrimiento de plugins. El callback CPAL sintetiza tonos de prueba según pasos activos. `midir`, `fundsp` y `hound` dejan preparadas las dependencias para MIDI, DSP y WAV.
+
+## Estructura
+
+- `src/engine.rs`: salida CPAL, estado de render propio y comandos por ring buffer acotado.
+- `src/sequencer.rs`: reloj, patrones, canales, clips y notas.
+- `src/mixer.rs`: tracks, pan/gain y slots de efectos.
+- `src/plugin_host.rs`: búsqueda de rutas y límite de vida del módulo dinámico.
+- `src/ui.rs`, `src/main.rs`: interfaz y entrada de aplicación.
+
+El escaneo reconoce candidatos, pero no implica compatibilidad VST/CLAP: falta integrar adaptadores ABI propios para factory, ciclo de vida, eventos y procesamiento seguro de esos formatos. El motor inicial requiere salida f32 y aún no conecta los controles de UI al hilo de audio.
+
