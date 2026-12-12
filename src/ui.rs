@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 24000)
-Total output lines: 2304
+Warning: truncated output (original token count: 24252)
+Total output lines: 2330
 
 use crate::{
     engine::AudioEngine,
@@ -270,19 +270,30 @@ fn pitch_name(pitch: u8) -> String {
 
 fn piano_key_offset(key: egui::Key) -> Option<u8> {
     Some(match key {
-        egui::Key::A => 0,
-        egui::Key::W => 1,
-        egui::Key::S => 2,
-        egui::Key::E => 3,
-        egui::Key::D => 4,
-        egui::Key::F => 5,
-        egui::Key::T => 6,
-        egui::Key::G => 7,
-        egui::Key::Y => 8,
-        egui::Key::H => 9,
-        egui::Key::U => 10,
-        egui::Key::J => 11,
-        egui::Key::K => 12,
+        egui::Key::Z => 0,
+        egui::Key::S => 1,
+        egui::Key::X => 2,
+        egui::Key::D => 3,
+        egui::Key::C => 4,
+        egui::Key::V => 5,
+        egui::Key::G => 6,
+        egui::Key::B => 7,
+        egui::Key::H => 8,
+        egui::Key::N => 9,
+        egui::Key::J => 10,
+        egui::Key::M => 11,
+        egui::Key::Q => 12,
+        egui::Key::Num2 => 13,
+        egui::Key::W => 14,
+        egui::Key::Num3 => 15,
+        egui::Key::E => 16,
+        egui::Key::R => 17,
+        egui::Key::Num5 => 18,
+        egui::Key::T => 19,
+        egui::Key::Num6 => 20,
+        egui::Key::Y => 21,
+        egui::Key::Num7 => 22,
+        egui::Key::U => 23,
         _ => return None,
     })
 }
@@ -683,8 +694,8 @@ impl HjuBeatApp {
                 control && input.key_pressed(egui::Key::N),
                 input.key_pressed(egui::Key::PageUp),
                 input.key_pressed(egui::Key::PageDown),
-                input.key_pressed(egui::Key::Z),
-                input.key_pressed(egui::Key::X),
+                input.key_pressed(egui::Key::Minus),
+                input.key_pressed(egui::Key::Equals),
                 input
                     .events
                     .iter()
@@ -1067,7 +1078,160 @@ impl HjuBeatApp {
                 if ui
                     .small_button(if is_maximized { "❐" } else { "□" })
                     .on_hover_text(if is_maximized {
-                …4000 tokens truncated…          note_index: index,
+                        "Restaurar tamaño del Piano Roll"
+                    } else {
+                        "Maximizar Piano Roll"
+                    })
+                    .clicked()
+                {
+                    self.maximize_request = Some(WorkspaceTab::PianoRoll);
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let selected = self.selected_note;
+                let velocity_changed = if let Some(index) = selected {
+                    ui.add(
+                        egui::Slider::new(&mut self.notes[index].velocity, 1..=127)
+                            .text("Velocity"),
+                    )
+                    .changed()
+                } else {
+                    ui.add(
+                        egui::Slider::new(&mut self.note_velocity, 1..=127)
+                            .text("New note velocity"),
+                    )
+                    .changed()
+                };
+                if velocity_changed {
+                    if let Some(index) = selected {
+                        self.sync_piano_note(index);
+                    }
+                }
+
+                egui::ComboBox::from_id_salt("piano-note-length")
+                    .selected_text(format!("Length · {} step", self.note_length_steps))
+                    .show_ui(ui, |ui| {
+                        for (steps, label) in [
+                            (1, "1/16"),
+                            (2, "1/8"),
+                            (4, "1/4"),
+                            (8, "1/2"),
+                            (16, "1 bar"),
+                            (32, "2 bars"),
+                            (64, "4 bars"),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.note_length_steps,
+                                steps,
+                                format!("{label} · {steps} steps"),
+                            );
+                        }
+                    });
+
+                egui::ComboBox::from_id_salt("piano-snap")
+                    .selected_text(format!(
+                        "Snap · {}",
+                        SNAP_CHOICES
+                            .iter()
+                            .find(|(steps, _)| *steps == self.piano_snap_steps)
+                            .map(|(_, label)| *label)
+                            .unwrap_or("1/16")
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (steps, label) in SNAP_CHOICES {
+                            ui.selectable_value(
+                                &mut self.piano_snap_steps,
+                                steps,
+                                format!("{label} · snap"),
+                            );
+                        }
+                    });
+            });
+        });
+        ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "Vertical = pitch · horizontal = time · drag a note body to move it · drag its right edge to set duration · right-click to delete · keyboard A W S E D F T G Y H U J K plays while this panel is focused"
+            ))
+            .small()
+            .color(TEXT_DIM),
+        );
+
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let canvas_height = grid_height + 10.0 + VELOCITY_H;
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(KEY_W + grid_width, canvas_height),
+                    egui::Sense::hover(),
+                );
+                let painter = ui.painter_at(rect);
+                let grid_l…2252 tokens truncated…               let y = grid_top + f32::from(HIGH_PITCH - note.pitch) * ROW_H + 2.0;
+                    let width = (visible_steps * STEP_W - 2.0).max(5.0);
+                    let note_rect =
+                        egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, ROW_H - 4.0));
+                    let selected = self.selected_note == Some(index);
+                    let fill = if selected {
+                        Color32::from_rgb(123, 222, 170)
+                    } else {
+                        Color32::from_rgb(83, 177, 132)
+                    };
+                    painter.rect_filled(note_rect, 3.0, fill);
+                    painter.rect_stroke(
+                        note_rect,
+                        3.0,
+                        Stroke::new(
+                            if selected { 1.5_f32 } else { 1.0_f32 },
+                            if selected {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(172, 241, 203)
+                            },
+                        ),
+                    );
+                    if width > 24.0 {
+                        painter.text(
+                            note_rect.left_center() + Vec2::new(5.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{} · v{}", pitch_name(note.pitch), note.velocity),
+                            egui::FontId::proportional(9.0),
+                            Color32::from_rgb(19, 32, 26),
+                        );
+                    }
+                    let handle_width = width.min(9.0).max(5.0);
+                    let handle = egui::Rect::from_min_max(
+                        egui::pos2(note_rect.right() - handle_width, note_rect.top() + 2.0),
+                        egui::pos2(note_rect.right() - 1.0, note_rect.bottom() - 2.0),
+                    );
+                    painter.rect_filled(handle, 2.0, Color32::from_rgb(43, 114, 81));
+
+                    let response = ui.interact(
+                        note_rect,
+                        ui.make_persistent_id(("piano-note", index)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if response.secondary_clicked() {
+                        self.notes.remove(index);
+                        self.selected_note = None;
+                        self.piano_gesture = None;
+                        self.sync_piano_notes();
+                        break;
+                    }
+                    if response.clicked() {
+                        self.selected_note = Some(index);
+                        let steps = (note.duration as f32 / TICKS_PER_STEP as f32)
+                            .round()
+                            .max(1.0) as u32;
+                        self.note_length_steps = steps;
+                    }
+                    if response.drag_started() {
+                        let pointer = response
+                            .interact_pointer_pos()
+                            .unwrap_or(note_rect.right_center());
+                        let resize_edge = pointer.x >= note_rect.right() - 10.0;
+                        let drag_delta = response.drag_delta();
+                        self.piano_gesture = Some(PianoGesture {
+                            note_index: index,
                             mode: if resize_edge {
                                 PianoGestureMode::Resize
                             } else {
@@ -1854,10 +2018,14 @@ impl eframe::App for HjuBeatApp {
                             "Drag panels to move, overlap or dock them",
                         ),
                         (
-                            "A W S E D F T G Y H U J K",
-                            "Play notes when Piano Roll is focused",
+                            "Z S X D C V G B H N J M",
+                            "Lower FL-style piano keyboard row",
                         ),
-                        ("Z / X", "Lower / raise the piano keyboard octave"),
+                        (
+                            "Q 2 W 3 E R 5 T 6 Y 7 U",
+                            "Upper FL-style piano keyboard row",
+                        ),
+                        ("- / =", "Lower / raise the typing keyboard octave"),
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(shortcut).strong().color(ACCENT));
@@ -1944,6 +2112,17 @@ impl eframe::App for HjuBeatApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_keyboard_uses_two_fl_style_piano_rows() {
+        assert_eq!(piano_key_offset(egui::Key::Z), Some(0));
+        assert_eq!(piano_key_offset(egui::Key::S), Some(1));
+        assert_eq!(piano_key_offset(egui::Key::M), Some(11));
+        assert_eq!(piano_key_offset(egui::Key::Q), Some(12));
+        assert_eq!(piano_key_offset(egui::Key::Num2), Some(13));
+        assert_eq!(piano_key_offset(egui::Key::U), Some(23));
+        assert_eq!(piano_key_offset(egui::Key::A), None);
+    }
 
     #[test]
     fn default_dock_layout_contains_all_panels_and_round_trips() {
