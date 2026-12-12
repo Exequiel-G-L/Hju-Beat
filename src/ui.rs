@@ -13,6 +13,8 @@ pub struct HjuBeatApp {
     clock: MasterClock,
     playing: bool,
     engine: Option<AudioEngine>,
+    _midi_connection: Option<crate::midi::MidiInputConnection>,
+    midi_status: String,
     audio_error: Option<String>,
     plugins: Vec<plugin_host::PluginDescriptor>,
     notes: Vec<Note>,
@@ -40,11 +42,24 @@ impl Default for HjuBeatApp {
             vec![StepPattern::default(); channels.len()],
             vec![StepPattern::default(); channels.len()],
         ];
-        let (engine, audio_error) = match AudioEngine::new(channels.clone(), MasterClock::default())
-        {
-            Ok(engine) => (Some(engine), None),
-            Err(error) => (None, Some(error)),
-        };
+        let (engine, midi_connection, audio_error, midi_status) =
+            match AudioEngine::new(channels.clone(), MasterClock::default()) {
+                Ok((engine, midi_sender)) => {
+                    match crate::midi::MidiInputConnection::connect_first(midi_sender) {
+                        Ok(connection) => {
+                            let status = format!("Connected · {}", connection.device_name);
+                            (Some(engine), Some(connection), None, status)
+                        }
+                        Err(error) => (
+                            Some(engine),
+                            None,
+                            None,
+                            format!("Input unavailable · {error}"),
+                        ),
+                    }
+                }
+                Err(error) => (None, None, Some(error), "Audio engine unavailable".into()),
+            };
         Self {
             channels,
             patterns,
@@ -52,6 +67,8 @@ impl Default for HjuBeatApp {
             clock: MasterClock::default(),
             playing: false,
             engine,
+            _midi_connection: midi_connection,
+            midi_status,
             audio_error,
             plugins: plugin_host::scan_system_paths(),
             notes: Vec::new(),
@@ -198,6 +215,7 @@ impl eframe::App for HjuBeatApp {
             if let Some(status) = &self.project_status {
                 ui.label(status);
             }
+            ui.label(format!("MIDI Input · {}", self.midi_status));
             ui.heading("Channel Rack");
             egui::Grid::new("steps").striped(true).show(ui, |ui| {
                 ui.label("Channel");

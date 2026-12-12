@@ -1,5 +1,6 @@
 mod engine;
 mod export;
+mod midi;
 mod mixer;
 mod plugin_host;
 mod project;

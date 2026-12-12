@@ -10,6 +10,34 @@ pub struct AudioEngine {
     pub commands: HeapProd<EngineCommand>,
 }
 const PIANO_NOTE_CAPACITY: usize = 128;
+pub const LIVE_MIDI_VOICE_COUNT: usize = 128;
+#[derive(Clone, Copy, Debug)]
+pub struct MidiInputEvent {
+    pub status: u8,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+pub type MidiEventProducer = HeapProd<MidiInputEvent>;
+
+#[derive(Clone, Copy)]
+struct LiveVoice {
+    active: bool,
+    frequency: f32,
+    velocity: f32,
+    phase: f32,
+    released: bool,
+    release_gain: f32,
+}
+impl LiveVoice {
+    const SILENT: Self = Self {
+        active: false,
+        frequency: 440.0,
+        velocity: 0.0,
+        phase: 0.0,
+        released: false,
+        release_gain: 1.0,
+    };
+}
 fn envelope_tick_lengths(bpm: f64) -> (f64, f64) {
     (
         (bpm * crate::sequencer::PPQ as f64 * 0.005 / 60.0).max(1.0),
@@ -57,7 +85,10 @@ pub enum EngineCommand {
     },
 }
 impl AudioEngine {
-    pub fn new(mut channels: Vec<Channel>, mut clock: MasterClock) -> Result<Self, String> {
+    pub fn new(
+        mut channels: Vec<Channel>,
+        mut clock: MasterClock,
+    ) -> Result<(Self, MidiEventProducer), String> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -66,6 +97,7 @@ impl AudioEngine {
         clock.sample_rate = config.sample_rate().0 as f64;
         let channel_count = config.channels() as usize;
         let (producer, mut consumer) = HeapRb::<EngineCommand>::new(512).split();
+        let (midi_producer, mut midi_consumer) = HeapRb::<MidiInputEvent>::new(256).split();
         let mut track_gains = vec![0.8_f32; channels.len()];
         let mut track_pans = vec![0.0_f32; channels.len()];
         let mut master_gain = 1.0_f32;
@@ -75,6 +107,7 @@ impl AudioEngine {
         let mut piano_notes = [None; PIANO_NOTE_CAPACITY];
         let mut note_triggered = [false; PIANO_NOTE_CAPACITY];
         let mut voices = [Voice::SILENT; PIANO_NOTE_CAPACITY];
+        let mut live_voices = [LiveVoice::SILENT; LIVE_MIDI_VOICE_COUNT];
         let mut last_note_scan_tick = u64::MAX;
         let callback = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
             while let Some(command) = consumer.try_pop() {
@@ -86,6 +119,7 @@ impl AudioEngine {
                             clock.tick = 0;
                             note_triggered.fill(false);
                             voices.fill(Voice::SILENT);
+                            live_voices.fill(LiveVoice::SILENT);
                             last_note_scan_tick = u64::MAX;
                         }
                     }
@@ -124,6 +158,24 @@ impl AudioEngine {
             }
             for frame in data.chunks_mut(channel_count.max(1)) {
                 let (mut left, mut right) = (0.0_f32, 0.0_f32);
+                while let Some(event) = midi_consumer.try_pop() {
+                    let kind = event.status & 0xf0;
+                    let pitch = event.pitch as usize;
+                    if pitch < LIVE_MIDI_VOICE_COUNT {
+                        if kind == 0x90 && event.velocity > 0 {
+                            live_voices[pitch] = LiveVoice {
+                                active: true,
+                                frequency: midi_frequency(event.pitch),
+                                velocity: event.velocity as f32 / 127.0,
+                                phase: 0.0,
+                                released: false,
+                                release_gain: 1.0,
+                            };
+                        } else if kind == 0x80 || (kind == 0x90 && event.velocity == 0) {
+                            live_voices[pitch].released = true;
+                        }
+                    }
+                }
                 if playing {
                     let current_tick = tick_fraction as u64;
                     if current_tick != last_note_scan_tick {
@@ -181,6 +233,23 @@ impl AudioEngine {
                     tick_fraction += ticks_per_sample;
                     clock.tick = tick_fraction as u64;
                 }
+                for voice in &mut live_voices {
+                    if !voice.active {
+                        continue;
+                    }
+                    if voice.released {
+                        voice.release_gain *= 0.9992;
+                        if voice.release_gain < 0.001 {
+                            voice.active = false;
+                            continue;
+                        }
+                    }
+                    voice.phase +=
+                        std::f32::consts::TAU * voice.frequency / clock.sample_rate as f32;
+                    let sample = voice.phase.sin() * voice.velocity * voice.release_gain * 0.25;
+                    left += sample * std::f32::consts::FRAC_1_SQRT_2;
+                    right += sample * std::f32::consts::FRAC_1_SQRT_2;
+                }
                 for (index, dst) in frame.iter_mut().enumerate() {
                     *dst = if index == 0 {
                         (left * master_gain).clamp(-1.0, 1.0)
@@ -204,10 +273,13 @@ impl AudioEngine {
             _ => return Err("This initial backend requires an f32 output device".into()),
         };
         stream.play().map_err(|e| e.to_string())?;
-        Ok(Self {
-            stream: Some(stream),
-            commands: producer,
-        })
+        Ok((
+            Self {
+                stream: Some(stream),
+                commands: producer,
+            },
+            midi_producer,
+        ))
     }
     pub fn set_playing(&mut self, value: bool) {
         let _ = self.commands.try_push(EngineCommand::Play(value));

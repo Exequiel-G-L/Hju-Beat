@@ -14,6 +14,8 @@ Los cambios de pasos y los faders de inserts/master se envían al motor por un r
 
 Las sesiones se guardan y abren como JSON versionado con BPM, canales, cuatro patrones, notas del piano roll y estado del mixer. El campo `Project file` acepta una ruta relativa o absoluta y el botón `Load` rechaza archivos de versiones o tamaños incompatibles sin aplicar datos inválidos al motor. Las notas C4 agregadas en el piano roll disparan voces polifónicas preasignadas al reproducir y también se incluyen en el WAV exportado.
 
+Al iniciar, Hjú Beat intenta abrir el primer puerto MIDI de entrada disponible. Los eventos Note On/Off pasan al audio mediante una segunda cola acotada y activan voces en vivo; el callback no espera al dispositivo MIDI ni adquiere locks. El estado de conexión se muestra en la interfaz.
+
 ## Estructura
 
 - `src/engine.rs`: salida CPAL, estado de render propio y comandos por ring buffer acotado.
