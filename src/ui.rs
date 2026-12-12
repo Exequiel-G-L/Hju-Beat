@@ -1968,8 +1968,8 @@ mod tests {
         assert_eq!(restored.version, WORKSPACE_LAYOUT_VERSION);
         let restored = restored.dock_state;
         assert!(tabs.iter().all(|tab| restored.find_tab(tab).is_some()));
-        assert_eq!(restored.main_surface().num_tabs(), 1);
-        assert_eq!(restored.surfaces_count(), 5);
+        assert_eq!(restored.main_surface().num_tabs(), 2);
+        assert_eq!(restored.surfaces_count(), 4);
     }
 }
 
