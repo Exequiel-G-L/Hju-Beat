@@ -1,6 +1,6 @@
 # Hjú Beat
 
-DAW modular para Hjú System, escrito en Rust 2021 y egui. La interfaz usa paneles acoplables en una sola ventana para organizar la Playlist, Piano Roll, Channel Rack, Mixer y Browser.
+DAW modular para Hjú System, escrito en Rust 2021 y egui. Los paneles se acoplan en una sola ventana: se pueden mover, apilar, redimensionar y cerrar con `×`; las teclas F5–F9 los vuelven a mostrar. El layout y los favoritos/recientes se guardan localmente.
 
 ## Ejecutar
 
@@ -8,27 +8,41 @@ DAW modular para Hjú System, escrito en Rust 2021 y egui. La interfaz usa panel
 cargo run
 ```
 
-La ventana inicia a 1360 × 860 px. Atajos para enfocar los paneles: F5 Playlist, F6 Channel Rack, F7 Piano Roll y F9 Mixer. Arrastra las pestañas para moverlas, apilarlas y redimensionar divisiones; guarda y restaura la disposición con `Save layout` y `Reset layout`. El último layout también se guarda al salir en `hju-beat-layout.json`.
-
 ## Crear una canción
 
-- **Channel Rack:** cuatro patrones con canales Kick/Hat y secuenciador de 16 pasos.
-- **Playlist:** organiza clips de patrones en una rejilla de 16 compases.
-- **Piano Roll:** rejilla de tres octavas; crea y elimina notas, selecciona velocidad y duración.
-- **Mixer:** controles de ganancia/pan por insert y slots de efectos.
-- **Transporte:** Play/Stop, BPM, patrón, guardado/carga de proyecto y exportación WAV PCM16 estéreo.
+- **Channel Rack:** secuenciador de 16 pasos, con Kick, Closed Hat, Snare, Clap, Open Hat, Tom y Shaker de muestra.
+- **Playlist:** cuatro patrones iniciales y botón `+ Pattern` para añadir hasta 4096; organiza sus clips en la línea de tiempo.
+- **Piano Roll:** rejilla de tres octavas; crea notas con clic, ajusta su duración arrastrando el borde derecho y selecciona velocity/duración.
+- **Teclado musical:** con Piano Roll enfocado, `A W S E D F T G Y H U J K` toca notas; `Z/X` cambia la octava. Al salir del panel, las teclas dejan de disparar notas.
+- **Mixer:** inserts estrechos con fader vertical, perillas giratorias para Pan/Send y slots de efectos plegables.
+- **Browser:** incluye los sonidos integrados, plugins detectados, recientes y favoritos.
+- **Transporte:** Play/Stop, BPM, selector de patrón, guardar/cargar proyecto y exportación WAV PCM16 estéreo.
 
-El flujo toma como referencia el Channel Rack por patrones y su organización en clips de Playlist, con herramientas que se pueden mover y acoplar dentro del escritorio. El logo de Hjú Beat se encuentra en `assets/brand`.
+### Atajos
 
-## Arquitectura y límites actuales
+| Tecla | Acción |
+|---|---|
+| F1 | Ayuda de atajos |
+| F5 / F6 / F7 / F8 / F9 | Mostrar u ocultar Playlist / Channel Rack / Piano Roll / Browser / Mixer |
+| Space / Home | Reproducir / detener y volver al inicio |
+| Ctrl+S / Ctrl+O / Ctrl+E | Guardar / abrir proyecto / exportar WAV |
+| Ctrl+N | Crear patrón |
+| Page Up / Page Down | Patrón anterior / siguiente |
+| Z / X | Bajar / subir octava del teclado musical |
 
-- `src/engine.rs`: salida CPAL, callback sin mutex y comandos en ring buffers acotados.
+## Sonidos incluidos
+
+El banco `assets/samples/hju-house-core` contiene siete muestras de batería CC0 del proyecto Octal Samples. La atribución, commit de origen y licencia están en `assets/samples/hju-house-core/LICENSE.md`. Cada canal dispara una nueva voz de muestra en cada paso, con hasta ocho voces por canal para permitir colas superpuestas.
+
+## Arquitectura y estado
+
+- `src/engine.rs`: salida CPAL y callback con comandos en ring buffers acotados; no usa mutex ni reserva memoria en el callback.
 - `src/sequencer.rs`, `src/mixer.rs`: patrones, reloj, notas MIDI, clips y mezcla.
 - `src/export.rs`: render offline WAV 48 kHz PCM16.
-- `src/plugin_host.rs`: escaneo y carga dinámica; aún no instancia/procesa VST3/CLAP.
-- `src/ui.rs`: Browser y paneles del DAW en layout egui_dock serializable.
+- `src/plugin_host.rs`: detección de rutas y listado de candidatos VST3/CLAP. La carga y procesamiento real de plugins aún no están implementados; el historial/favoritos describe la navegación, no la ejecución del plugin.
+- `src/ui.rs`: escritorio egui_dock, transporte, Channel Rack, Piano Roll, Playlist, Mixer y Browser.
 
-Sampler, instrumentos y efectos siguen en desarrollo; el sintetizador actual produce tonos de prueba. Surge XT es el primer plugin objetivo, pero su instalación y carga quedan para cuando el host CLAP procese audio de forma segura.
+Surge XT es el plugin gratuito objetivo para una futura etapa de host CLAP. Este prototipo aún no instala plugins automáticamente.
 
 ## Comprobaciones
 

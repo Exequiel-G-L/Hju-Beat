@@ -1,11 +1,25 @@
 //! Offline stereo WAV rendering for the Hjú Engine asset pipeline.
 use crate::{
     mixer::Mixer,
+    sample_bank::{self, SampleAsset},
     sequencer::{midi_frequency, Channel, Clip, Note, StepPattern, PPQ, TICKS_PER_BAR},
 };
 use std::path::Path;
 
 pub const EXPORT_SAMPLE_RATE: u32 = 48_000;
+const SAMPLE_VOICE_COUNT: usize = 8;
+
+#[derive(Clone, Copy)]
+struct OfflineSampleVoice {
+    active: bool,
+    position: f64,
+}
+impl OfflineSampleVoice {
+    const SILENT: Self = Self {
+        active: false,
+        position: 0.0,
+    };
+}
 
 /// Render one 16-step pattern as interleaved stereo PCM16 WAV.
 pub fn render_pattern_wav(
@@ -44,7 +58,14 @@ pub fn render_song_wav(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let mut phases = vec![0.0_f32; channels.len() + notes.len()];
+    let mut phases = vec![0.0_f32; notes.len()];
+    let channel_samples = channels
+        .iter()
+        .map(|channel| sample_bank::load_builtin(&channel.sound_id))
+        .collect::<Result<Vec<Option<SampleAsset>>, _>>()?;
+    let mut sample_voices = vec![[OfflineSampleVoice::SILENT; SAMPLE_VOICE_COUNT]; channels.len()];
+    let mut sample_voice_cursor = vec![0_usize; channels.len()];
+    let mut last_absolute_step = u64::MAX;
     let master_gain = mixer.master.gain.clamp(0.0, 2.0);
     let samples_per_bar = samples_per_step * 16;
     let bars = clips
@@ -70,23 +91,54 @@ pub fn render_song_wav(
             })
             .map(|clip| clip.pattern_index)
             .unwrap_or(fallback_pattern);
+        let absolute_step = (bar * 16 + step) as u64;
+        if absolute_step != last_absolute_step {
+            for (index, voices) in sample_voices.iter_mut().enumerate() {
+                let enabled = patterns
+                    .get(pattern_index)
+                    .and_then(|pattern| pattern.get(index))
+                    .is_some_and(|lane| lane.is_on(step));
+                if enabled {
+                    let voice_index = sample_voice_cursor[index];
+                    voices[voice_index] = OfflineSampleVoice {
+                        active: true,
+                        position: 0.0,
+                    };
+                    sample_voice_cursor[index] = (voice_index + 1) % SAMPLE_VOICE_COUNT;
+                }
+            }
+            last_absolute_step = absolute_step;
+        }
         let mut left = 0.0_f32;
         let mut right = 0.0_f32;
         for (index, channel) in channels.iter().enumerate() {
-            if !patterns
-                .get(pattern_index)
-                .and_then(|p| p.get(index))
-                .is_some_and(|lane| lane.is_on(step))
-            {
+            let Some(Some(sample_asset)) = channel_samples.get(index) else {
                 continue;
-            }
-            phases[index] += std::f32::consts::TAU * channel.frequency / EXPORT_SAMPLE_RATE as f32;
+            };
             let track = mixer.tracks.get(index);
             let gain = channel.gain * track.map_or(1.0, |t| t.gain.clamp(0.0, 2.0));
             let pan = track.map_or(0.0, |t| t.pan.clamp(-1.0, 1.0));
-            let sample = phases[index].sin() * gain;
-            left += sample * (1.0 - pan).sqrt();
-            right += sample * (1.0 + pan).sqrt();
+            for voice in &mut sample_voices[index] {
+                if !voice.active {
+                    continue;
+                }
+                let sample_index = voice.position as usize;
+                if sample_index >= sample_asset.samples.len() {
+                    voice.active = false;
+                    continue;
+                }
+                let fraction = (voice.position - sample_index as f64) as f32;
+                let first = sample_asset.samples[sample_index];
+                let second = sample_asset
+                    .samples
+                    .get(sample_index + 1)
+                    .copied()
+                    .unwrap_or(0.0);
+                let sample = (first + (second - first) * fraction) * gain;
+                left += sample * (1.0 - pan).sqrt();
+                right += sample * (1.0 + pan).sqrt();
+                voice.position += sample_asset.sample_rate as f64 / EXPORT_SAMPLE_RATE as f64;
+            }
         }
         let tick = local_frame as f64 * ticks_per_sample;
         for (index, note) in notes.iter().enumerate() {
@@ -97,11 +149,10 @@ pub fn render_song_wav(
             }
             let envelope =
                 ((tick - start) / attack_ticks).min(1.0) * ((end - tick) / release_ticks).min(1.0);
-            let phase_index = channels.len() + index;
-            phases[phase_index] +=
+            phases[index] +=
                 std::f32::consts::TAU * midi_frequency(note.pitch) / EXPORT_SAMPLE_RATE as f32;
             let sample =
-                phases[phase_index].sin() * note.velocity as f32 / 127.0 * 0.25 * envelope as f32;
+                phases[index].sin() * note.velocity as f32 / 127.0 * 0.25 * envelope as f32;
             left += sample * std::f32::consts::FRAC_1_SQRT_2;
             right += sample * std::f32::consts::FRAC_1_SQRT_2;
         }

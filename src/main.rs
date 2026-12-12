@@ -4,6 +4,7 @@ mod midi;
 mod mixer;
 mod plugin_host;
 mod project;
+mod sample_bank;
 mod sequencer;
 mod ui;
 

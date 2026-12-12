@@ -1,13 +1,12 @@
 //! Versioned, portable JSON project-file format.
 use crate::{
     mixer::{EffectSlot, Mixer, MixerTrack},
-    sequencer::{Channel, Clip, Note, StepPattern, TICKS_PER_BAR},
+    sequencer::{Channel, Clip, Note, StepPattern, MAX_PATTERN_COUNT, TICKS_PER_BAR},
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 pub const PROJECT_SCHEMA_VERSION: u32 = 1;
-pub const PATTERN_COUNT: usize = 4;
 pub const STEPS_PER_PATTERN: usize = 16;
 
 #[derive(Clone, Debug)]
@@ -23,7 +22,7 @@ pub struct ProjectDocument {
 }
 
 impl ProjectDocument {
-    pub fn validate(&self, expected_channels: usize) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != PROJECT_SCHEMA_VERSION {
             return Err(format!(
                 "Unsupported project version {}",
@@ -33,22 +32,22 @@ impl ProjectDocument {
         if !self.bpm.is_finite() || !(30.0..=300.0).contains(&self.bpm) {
             return Err("Project BPM must be between 30 and 300".into());
         }
-        if self.channels.len() != expected_channels {
+        if self.channels.is_empty() {
+            return Err("A project must contain at least one channel".into());
+        }
+        if self.patterns.is_empty()
+            || self.patterns.len() > MAX_PATTERN_COUNT
+            || self.selected_pattern >= self.patterns.len()
+        {
             return Err(format!(
-                "Expected {expected_channels} channels, found {}",
-                self.channels.len()
+                "Project must contain 1 to {MAX_PATTERN_COUNT} patterns and a valid selection"
             ));
         }
-        if self.patterns.len() != PATTERN_COUNT || self.selected_pattern >= PATTERN_COUNT {
-            return Err(format!(
-                "Project must contain {PATTERN_COUNT} patterns and a valid selection"
-            ));
-        }
-        if self.mixer.tracks.len() != expected_channels {
+        if self.mixer.tracks.len() != self.channels.len() {
             return Err("Mixer insert count must match the channel count".into());
         }
         for pattern in &self.patterns {
-            if pattern.len() != expected_channels {
+            if pattern.len() != self.channels.len() {
                 return Err("Each pattern must contain one step lane per channel".into());
             }
             for lane in pattern {
@@ -82,7 +81,7 @@ impl ProjectDocument {
         }
         let mut occupied_bars = [false; 64];
         for clip in &self.clips {
-            if clip.pattern_index >= PATTERN_COUNT
+            if clip.pattern_index >= self.patterns.len()
                 || clip.start_tick % TICKS_PER_BAR != 0
                 || clip.length_ticks != TICKS_PER_BAR
             {
@@ -115,17 +114,17 @@ impl ProjectDocument {
         Ok(())
     }
 
-    pub fn save(&self, path: &Path, expected_channels: usize) -> Result<(), String> {
-        self.validate(expected_channels)?;
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
         let json = serde_json::to_vec_pretty(&self.to_json()).map_err(|e| e.to_string())?;
         fs::write(path, json).map_err(|e| e.to_string())
     }
 
-    pub fn load(path: &Path, expected_channels: usize) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let project = Self::from_json(&value)?;
-        project.validate(expected_channels)?;
+        project.validate()?;
         Ok(project)
     }
 
@@ -218,7 +217,7 @@ fn pattern_to_json(pattern: &StepPattern) -> Value {
 fn channel_to_json(channel: &Channel) -> Value {
     json!({
         "name": channel.name, "pattern": pattern_to_json(&channel.pattern),
-        "gain": channel.gain, "frequency": channel.frequency
+        "sound_id": channel.sound_id, "gain": channel.gain, "frequency": channel.frequency
     })
 }
 fn track_to_json(track: &MixerTrack) -> Value {
@@ -243,10 +242,26 @@ fn parse_pattern(value: &Value) -> Result<StepPattern, String> {
     })
 }
 fn parse_channel(value: &Value) -> Result<Channel, String> {
+    let name = field(value, "name")?
+        .as_str()
+        .ok_or("channel name must be a string")?
+        .to_owned();
+    let default_sound = match name.to_ascii_lowercase().as_str() {
+        "kick" => "kick-sub-01",
+        "hat" | "closed hat" => "hat-closed-01",
+        "snare" => "snare-snap-01",
+        "clap" => "clap-classic-01",
+        "open hat" => "hat-open-01",
+        "tom" => "tom-01",
+        "shaker" => "shaker-01",
+        _ => "",
+    };
     Ok(Channel {
-        name: field(value, "name")?
-            .as_str()
-            .ok_or("channel name must be a string")?
+        name,
+        sound_id: value
+            .get("sound_id")
+            .and_then(Value::as_str)
+            .unwrap_or(default_sound)
             .to_owned(),
         pattern: parse_pattern(field(value, "pattern")?)?,
         gain: f32_value(field(value, "gain")?, "channel.gain")?,
@@ -325,7 +340,7 @@ mod tests {
 
     fn sample_project() -> ProjectDocument {
         let channels = vec![Channel::kick(), Channel::hat()];
-        let patterns = vec![vec![StepPattern::default(); channels.len()]; PATTERN_COUNT];
+        let patterns = vec![vec![StepPattern::default(); channels.len()]; 4];
         ProjectDocument {
             schema_version: PROJECT_SCHEMA_VERSION,
             bpm: MasterClock::default().bpm,
@@ -347,8 +362,8 @@ mod tests {
     fn project_file_round_trips_patterns_mixer_and_notes() {
         let path = std::env::temp_dir().join(format!("hju-project-{}.json", std::process::id()));
         let original = sample_project();
-        original.save(&path, 2).unwrap();
-        let loaded = ProjectDocument::load(&path, 2).unwrap();
+        original.save(&path).unwrap();
+        let loaded = ProjectDocument::load(&path).unwrap();
         assert_eq!(loaded.schema_version, PROJECT_SCHEMA_VERSION);
         assert_eq!(loaded.bpm, original.bpm);
         assert_eq!(loaded.selected_pattern, 2);
@@ -361,8 +376,32 @@ mod tests {
     fn validation_rejects_unsupported_versions_and_channel_mismatch() {
         let mut project = sample_project();
         project.schema_version += 1;
-        assert!(project.validate(2).is_err());
+        assert!(project.validate().is_err());
         project.schema_version = PROJECT_SCHEMA_VERSION;
-        assert!(project.validate(1).is_err());
+        project.mixer.tracks.pop();
+        assert!(project.validate().is_err());
+    }
+
+    #[test]
+    fn project_round_trips_more_than_four_patterns() {
+        let path =
+            std::env::temp_dir().join(format!("hju-project-many-{}.json", std::process::id()));
+        let mut original = sample_project();
+        let channel_count = original.channels.len();
+        original
+            .patterns
+            .resize_with(12, || vec![StepPattern::default(); channel_count]);
+        original.selected_pattern = 8;
+        original.clips.push(Clip {
+            start_tick: 0,
+            length_ticks: TICKS_PER_BAR,
+            pattern_index: 8,
+        });
+        original.save(&path).unwrap();
+        let loaded = ProjectDocument::load(&path).unwrap();
+        assert_eq!(loaded.patterns.len(), 12);
+        assert_eq!(loaded.selected_pattern, 8);
+        assert_eq!(loaded.clips[0].pattern_index, 8);
+        std::fs::remove_file(path).unwrap();
     }
 }

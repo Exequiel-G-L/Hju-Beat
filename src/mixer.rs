@@ -43,8 +43,16 @@ pub struct Mixer {
 }
 impl Default for Mixer {
     fn default() -> Self {
+        Self::for_channel_names(&["Kick".to_owned(), "Closed Hat".to_owned()])
+    }
+}
+impl Mixer {
+    pub fn for_channel_names(names: &[String]) -> Self {
         Self {
-            tracks: vec![MixerTrack::new("Kick"), MixerTrack::new("Hat")],
+            tracks: names
+                .iter()
+                .map(|name| MixerTrack::new(name.clone()))
+                .collect(),
             master: MixerTrack {
                 gain: 1.0,
                 ..MixerTrack::new("Master")

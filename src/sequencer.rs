@@ -3,6 +3,7 @@ pub const PPQ: u32 = 960;
 pub const STEPS_PER_BAR: usize = 16;
 pub const TICKS_PER_STEP: u64 = (PPQ / 4) as u64;
 pub const TICKS_PER_BAR: u64 = PPQ as u64 * 4;
+pub const MAX_PATTERN_COUNT: usize = 4096;
 pub fn midi_frequency(pitch: u8) -> f32 {
     440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0)
 }
@@ -39,6 +40,7 @@ impl StepPattern {
 #[derive(Clone, Debug)]
 pub struct Channel {
     pub name: String,
+    pub sound_id: String,
     pub pattern: StepPattern,
     pub gain: f32,
     pub phase: f32,
@@ -46,21 +48,39 @@ pub struct Channel {
 }
 impl Channel {
     pub fn kick() -> Self {
-        Self {
-            name: "Kick".into(),
-            pattern: StepPattern::default(),
-            gain: 0.65,
-            phase: 0.0,
-            frequency: 55.0,
-        }
+        Self::new("Kick", "kick-sub-01", 0.65, 55.0)
     }
     pub fn hat() -> Self {
+        Self::new("Closed Hat", "hat-closed-01", 0.38, 440.0)
+    }
+    pub fn snare() -> Self {
+        Self::new("Snare", "snare-snap-01", 0.6, 180.0)
+    }
+    pub fn clap() -> Self {
+        Self::new("Clap", "clap-classic-01", 0.55, 400.0)
+    }
+    pub fn open_hat() -> Self {
+        Self::new("Open Hat", "hat-open-01", 0.3, 650.0)
+    }
+    pub fn tom() -> Self {
+        Self::new("Tom", "tom-01", 0.55, 120.0)
+    }
+    pub fn shaker() -> Self {
+        Self::new("Shaker", "shaker-01", 0.35, 1500.0)
+    }
+    pub fn new(
+        name: impl Into<String>,
+        sound_id: impl Into<String>,
+        gain: f32,
+        frequency: f32,
+    ) -> Self {
         Self {
-            name: "Hat".into(),
+            name: name.into(),
+            sound_id: sound_id.into(),
             pattern: StepPattern::default(),
-            gain: 0.15,
+            gain,
             phase: 0.0,
-            frequency: 440.0,
+            frequency,
         }
     }
 }
