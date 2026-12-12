@@ -6,6 +6,8 @@ use crate::{
     sequencer::{Channel, Clip, MasterClock, Note, StepPattern, TICKS_PER_BAR, TICKS_PER_STEP},
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const BG: Color32 = Color32::from_rgb(20, 22, 27);
@@ -15,30 +17,117 @@ const GRID: Color32 = Color32::from_rgb(44, 48, 57);
 const TEXT_DIM: Color32 = Color32::from_rgb(150, 158, 172);
 const ACCENT: Color32 = Color32::from_rgb(113, 202, 157);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkspaceView {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum WorkspaceTab {
+    Browser,
     Playlist,
     ChannelRack,
     PianoRoll,
     Mixer,
 }
 
-impl WorkspaceView {
-    fn label(self) -> &'static str {
+impl WorkspaceTab {
+    fn title(self) -> &'static str {
         match self {
+            Self::Browser => "Browser",
             Self::Playlist => "Playlist",
             Self::ChannelRack => "Channel Rack",
             Self::PianoRoll => "Piano Roll",
             Self::Mixer => "Mixer",
         }
     }
-    fn shortcut(self) -> &'static str {
-        match self {
-            Self::Playlist => "F5",
-            Self::ChannelRack => "F6",
-            Self::PianoRoll => "F7",
-            Self::Mixer => "F9",
+}
+
+fn default_workspace() -> DockState<WorkspaceTab> {
+    let mut dock = DockState::new(vec![WorkspaceTab::Playlist]);
+    let tree = dock.main_surface_mut();
+    let [playlist, _browser] =
+        tree.split_left(NodeIndex::root(), 0.82, vec![WorkspaceTab::Browser]);
+    let [playlist, _piano] = tree.split_below(playlist, 0.56, vec![WorkspaceTab::PianoRoll]);
+    let [_playlist, rack] = tree.split_right(playlist, 0.70, vec![WorkspaceTab::ChannelRack]);
+    let _ = tree.split_below(rack, 0.58, vec![WorkspaceTab::Mixer]);
+    dock
+}
+
+fn workspace_layout_bytes(dock: &DockState<WorkspaceTab>) -> Result<Vec<u8>, serde_json::Error> {
+    let mut value = serde_json::to_value(dock)?;
+    normalize_layout_geometry(&mut value, false);
+    serde_json::to_vec_pretty(&value)
+}
+
+fn normalize_layout_geometry(value: &mut serde_json::Value, inside_geometry: bool) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, value) in fields {
+                let is_geometry = inside_geometry || name == "rect" || name == "viewport";
+                normalize_layout_geometry(value, is_geometry);
+            }
         }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                normalize_layout_geometry(value, inside_geometry);
+            }
+        }
+        serde_json::Value::Null if inside_geometry => {
+            *value = serde_json::Value::from(0.0);
+        }
+        _ => {}
+    }
+}
+
+fn load_workspace() -> DockState<WorkspaceTab> {
+    let path = std::env::current_dir()
+        .unwrap_or_default()
+        .join("hju-beat-layout.json");
+    let Ok(bytes) = std::fs::read(path) else {
+        return default_workspace();
+    };
+    let Ok(dock) = serde_json::from_slice::<DockState<WorkspaceTab>>(&bytes) else {
+        return default_workspace();
+    };
+    let has_all_panels = [
+        WorkspaceTab::Browser,
+        WorkspaceTab::Playlist,
+        WorkspaceTab::ChannelRack,
+        WorkspaceTab::PianoRoll,
+        WorkspaceTab::Mixer,
+    ]
+    .iter()
+    .all(|tab| dock.find_tab(tab).is_some());
+    if has_all_panels {
+        dock
+    } else {
+        default_workspace()
+    }
+}
+
+struct WorkspaceViewer<'a> {
+    app: &'a mut HjuBeatApp,
+}
+
+impl TabViewer for WorkspaceViewer<'_> {
+    type Tab = WorkspaceTab;
+
+    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        tab.title().into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        match tab {
+            WorkspaceTab::Browser => self.app.draw_browser(ui),
+            WorkspaceTab::Playlist => self.app.draw_playlist(ui),
+            WorkspaceTab::ChannelRack => self.app.draw_channel_rack(ui),
+            WorkspaceTab::PianoRoll => self.app.draw_piano_roll(ui),
+            WorkspaceTab::Mixer => self.app.draw_mixer(ui),
+        }
+    }
+
+    fn closeable(&mut self, _tab: &mut Self::Tab) -> bool {
+        false
+    }
+
+    fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {
+        false
     }
 }
 
@@ -56,7 +145,8 @@ pub struct HjuBeatApp {
     notes: Vec<Note>,
     clips: Vec<Clip>,
     selected_pattern: usize,
-    selected_view: WorkspaceView,
+    dock_state: DockState<WorkspaceTab>,
+    logo_texture: Option<egui::TextureHandle>,
     export_status: Option<String>,
     project_path: String,
     project_status: Option<String>,
@@ -143,7 +233,8 @@ impl Default for HjuBeatApp {
             notes: Vec::new(),
             clips: Vec::new(),
             selected_pattern: 0,
-            selected_view: WorkspaceView::Playlist,
+            dock_state: load_workspace(),
+            logo_texture: None,
             export_status: None,
             project_path: "hju-beat-project.json".into(),
             project_status: None,
@@ -254,6 +345,35 @@ impl HjuBeatApp {
                 engine.set_piano_note(index, self.notes.get(index).copied());
             }
         }
+    }
+
+    fn focus_tab(&mut self, tab: WorkspaceTab) {
+        if let Some(location) = self.dock_state.find_tab(&tab) {
+            self.dock_state.set_active_tab(location);
+            self.dock_state
+                .set_focused_node_and_surface((location.0, location.1));
+        }
+    }
+
+    fn save_workspace_layout(&mut self) {
+        let result = workspace_layout_bytes(&self.dock_state)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                let path = std::env::current_dir()
+                    .unwrap_or_default()
+                    .join("hju-beat-layout.json");
+                std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+                Ok(())
+            });
+        self.project_status = Some(match result {
+            Ok(()) => "Workspace layout saved".into(),
+            Err(error) => format!("Layout save failed · {error}"),
+        });
+    }
+
+    fn reset_workspace_layout(&mut self) {
+        self.dock_state = default_workspace();
+        self.project_status = Some("Default dock layout restored".into());
     }
 
     fn draw_channel_rack(&mut self, ui: &mut egui::Ui) {
@@ -684,6 +804,12 @@ impl HjuBeatApp {
     }
 
     fn draw_browser(&mut self, ui: &mut egui::Ui) {
+        if let Some(texture) = &self.logo_texture {
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Image::new((texture.id(), Vec2::new(78.0, 120.0))));
+            });
+        }
+        ui.separator();
         ui.label(RichText::new("BROWSER").small().strong().color(TEXT_DIM));
         ui.add(
             egui::TextEdit::singleline(&mut self.browser_filter)
@@ -748,54 +874,68 @@ fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 impl eframe::App for HjuBeatApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         set_theme(ctx);
-        if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
-            self.selected_view = WorkspaceView::Playlist;
+        if self.logo_texture.is_none() {
+            const LOGO_BYTES: &[u8] = include_bytes!("../assets/brand/hju-beat-mark.jpg");
+            if let Ok(decoded) = image::load_from_memory(LOGO_BYTES) {
+                let rgba = decoded.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let pixels = rgba.into_raw();
+                self.logo_texture = Some(ctx.load_texture(
+                    "hju-beat-brand",
+                    egui::ColorImage::from_rgba_unmultiplied(size, &pixels),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F6)) {
-            self.selected_view = WorkspaceView::ChannelRack;
+
+        if ctx.input(|input| input.key_pressed(egui::Key::F5)) {
+            self.focus_tab(WorkspaceTab::Playlist);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
-            self.selected_view = WorkspaceView::PianoRoll;
+        if ctx.input(|input| input.key_pressed(egui::Key::F6)) {
+            self.focus_tab(WorkspaceTab::ChannelRack);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F9)) {
-            self.selected_view = WorkspaceView::Mixer;
+        if ctx.input(|input| input.key_pressed(egui::Key::F7)) {
+            self.focus_tab(WorkspaceTab::PianoRoll);
         }
+        if ctx.input(|input| input.key_pressed(egui::Key::F9)) {
+            self.focus_tab(WorkspaceTab::Mixer);
+        }
+
+        let focused_panel = self
+            .dock_state
+            .find_active_focused()
+            .map(|(_, tab)| tab.title().to_owned())
+            .unwrap_or_else(|| "Workspace".to_owned());
 
         egui::TopBottomPanel::top("brand-toolbar")
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_rgb(24, 27, 33))
-                    .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("HJÚ").size(20.0).strong().color(ACCENT));
-                    ui.label(
-                        RichText::new("BEAT")
-                            .size(14.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
+                    if let Some(texture) = &self.logo_texture {
+                        ui.add(egui::Image::new((texture.id(), Vec2::new(24.0, 38.0))));
+                    } else {
+                        ui.label(RichText::new("HJÚ").strong().color(ACCENT));
+                    }
+                    ui.label(RichText::new("BEAT").small().strong().color(Color32::WHITE));
                     ui.separator();
-                    for (view, label) in [
-                        (WorkspaceView::Playlist, "Playlist"),
-                        (WorkspaceView::ChannelRack, "Rack"),
-                        (WorkspaceView::PianoRoll, "Piano"),
-                        (WorkspaceView::Mixer, "Mixer"),
+                    for (tab, shortcut) in [
+                        (WorkspaceTab::Playlist, "F5"),
+                        (WorkspaceTab::ChannelRack, "F6"),
+                        (WorkspaceTab::PianoRoll, "F7"),
+                        (WorkspaceTab::Mixer, "F9"),
+                        (WorkspaceTab::Browser, ""),
                     ] {
-                        let selected = self.selected_view == view;
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(label).strong().color(if selected {
-                                    ACCENT
-                                } else {
-                                    TEXT_DIM
-                                }),
-                            )
-                            .clicked()
-                        {
-                            self.selected_view = view;
+                        let text = if shortcut.is_empty() {
+                            tab.title().to_owned()
+                        } else {
+                            format!("{}  {}", tab.title(), shortcut)
+                        };
+                        if ui.small_button(text).clicked() {
+                            self.focus_tab(tab);
                         }
                     }
                     ui.separator();
@@ -810,7 +950,7 @@ impl eframe::App for HjuBeatApp {
                             egui::Button::new(
                                 RichText::new(if self.playing { "Ⅱ" } else { "▶" })
                                     .strong()
-                                    .color(if self.playing { Color32::WHITE } else { ACCENT }),
+                                    .color(ACCENT),
                             )
                             .min_size(Vec2::new(38.0, 30.0)),
                         )
@@ -821,12 +961,6 @@ impl eframe::App for HjuBeatApp {
                             engine.set_playing(self.playing);
                         }
                     }
-                    ui.label(
-                        RichText::new(if self.playing { "PLAYING" } else { "STOPPED" })
-                            .small()
-                            .color(if self.playing { ACCENT } else { TEXT_DIM }),
-                    );
-                    ui.separator();
                     ui.label(RichText::new("BPM").small().color(TEXT_DIM));
                     let bpm = ui.add(
                         egui::DragValue::new(&mut self.clock.bpm)
@@ -839,7 +973,24 @@ impl eframe::App for HjuBeatApp {
                             engine.set_bpm(self.clock.bpm as f32);
                         }
                     }
-                    ui.label(RichText::new("4/4").color(TEXT_DIM));
+                    let previous_pattern = self.selected_pattern;
+                    egui::ComboBox::from_id_salt("selected-pattern")
+                        .selected_text(format!("Pattern {}", self.selected_pattern + 1))
+                        .show_ui(ui, |ui| {
+                            for pattern in 0..self.patterns.len() {
+                                ui.selectable_value(
+                                    &mut self.selected_pattern,
+                                    pattern,
+                                    format!("Pattern {}", pattern + 1),
+                                );
+                            }
+                        });
+                    if previous_pattern != self.selected_pattern {
+                        self.copy_selected_lane_to_channels();
+                        if let Some(engine) = &mut self.engine {
+                            engine.set_default_pattern(self.selected_pattern);
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Export WAV").clicked() {
                             let path = std::env::current_dir()
@@ -863,6 +1014,12 @@ impl eframe::App for HjuBeatApp {
                                 },
                             );
                         }
+                        if ui.button("Save layout").clicked() {
+                            self.save_workspace_layout();
+                        }
+                        if ui.button("Reset layout").clicked() {
+                            self.reset_workspace_layout();
+                        }
                         if ui.button("Save").clicked() {
                             self.save_project();
                         }
@@ -877,29 +1034,29 @@ impl eframe::App for HjuBeatApp {
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_rgb(26, 29, 35))
-                    .inner_margin(egui::Margin::symmetric(14.0, 5.0)),
+                    .inner_margin(egui::Margin::symmetric(14.0, 4.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").color(ACCENT));
+                    ui.label(RichText::new("PROJECT").small().strong().color(TEXT_DIM));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.project_path)
-                            .desired_width(280.0)
+                            .desired_width(270.0)
                             .font(egui::TextStyle::Small),
                     );
-                    ui.label(RichText::new("·").color(TEXT_DIM));
+                    ui.separator();
                     ui.label(
-                        RichText::new(format!("{}", self.selected_view.label()))
+                        RichText::new(format!("FOCUS · {focused_panel}"))
                             .small()
-                            .color(TEXT_DIM),
-                    );
-                    ui.label(
-                        RichText::new(format!("· {}", WorkspaceView::shortcut(self.selected_view)))
-                            .small()
-                            .color(TEXT_DIM),
+                            .color(ACCENT),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(&self.midi_status).small().color(TEXT_DIM));
+                        if let Some(status) = &self.export_status {
+                            ui.label(RichText::new(status).small().color(ACCENT));
+                        }
+                        if let Some(status) = &self.project_status {
+                            ui.label(RichText::new(status).small().color(ACCENT));
+                        }
                         if let Some(error) = &self.audio_error {
                             ui.label(
                                 RichText::new(format!("AUDIO OFFLINE · {error}"))
@@ -907,12 +1064,7 @@ impl eframe::App for HjuBeatApp {
                                     .color(Color32::YELLOW),
                             );
                         }
-                        if let Some(status) = &self.project_status {
-                            ui.label(RichText::new(status).small().color(ACCENT));
-                        }
-                        if let Some(status) = &self.export_status {
-                            ui.label(RichText::new(status).small().color(ACCENT));
-                        }
+                        ui.label(RichText::new(&self.midi_status).small().color(TEXT_DIM));
                     });
                 });
             });
@@ -936,6 +1088,11 @@ impl eframe::App for HjuBeatApp {
                             .small()
                             .color(ACCENT),
                     );
+                    ui.label(
+                        RichText::new("Drag panel tabs to dock, stack or resize")
+                            .small()
+                            .color(TEXT_DIM),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
@@ -950,68 +1107,55 @@ impl eframe::App for HjuBeatApp {
                 });
             });
 
-        egui::SidePanel::left("browser")
-            .resizable(true)
-            .default_width(205.0)
-            .min_width(170.0)
-            .max_width(300.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(24, 27, 33))
-                    .inner_margin(egui::Margin::same(10.0)),
-            )
-            .show(ctx, |ui| {
-                self.draw_browser(ui);
-            });
-
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
                     .fill(BG)
-                    .inner_margin(egui::Margin::same(14.0)),
+                    .inner_margin(egui::Margin::same(5.0)),
             )
             .show(ctx, |ui| {
-                egui::TopBottomPanel::top("workspace-tabs")
-                    .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
-                    .show_inside(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for view in [
-                                WorkspaceView::Playlist,
-                                WorkspaceView::ChannelRack,
-                                WorkspaceView::PianoRoll,
-                                WorkspaceView::Mixer,
-                            ] {
-                                let selected = self.selected_view == view;
-                                if ui
-                                    .selectable_label(
-                                        selected,
-                                        RichText::new(view.label()).color(if selected {
-                                            Color32::WHITE
-                                        } else {
-                                            TEXT_DIM
-                                        }),
-                                    )
-                                    .clicked()
-                                {
-                                    self.selected_view = view;
-                                }
-                            }
-                            ui.separator();
-                            ui.label(
-                                RichText::new(format!("PATTERN {:02}", self.selected_pattern + 1))
-                                    .small()
-                                    .strong()
-                                    .color(ACCENT),
-                            );
-                        });
-                    });
-                ui.separator();
-                match self.selected_view {
-                    WorkspaceView::Playlist => self.draw_playlist(ui),
-                    WorkspaceView::ChannelRack => self.draw_channel_rack(ui),
-                    WorkspaceView::PianoRoll => self.draw_piano_roll(ui),
-                    WorkspaceView::Mixer => self.draw_mixer(ui),
-                }
+                let mut dock_state =
+                    std::mem::replace(&mut self.dock_state, DockState::new(Vec::new()));
+                let mut viewer = WorkspaceViewer { app: self };
+                DockArea::new(&mut dock_state)
+                    .id(egui::Id::new("hju-main-dock"))
+                    .show_add_buttons(false)
+                    .show_close_buttons(false)
+                    .tab_context_menus(false)
+                    .style(egui_dock::Style::from_egui(ui.style().as_ref()))
+                    .show_inside(ui, &mut viewer);
+                self.dock_state = dock_state;
             });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Ok(bytes) = workspace_layout_bytes(&self.dock_state) {
+            let path = std::env::current_dir()
+                .unwrap_or_default()
+                .join("hju-beat-layout.json");
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_dock_layout_contains_all_panels_and_round_trips() {
+        let dock = default_workspace();
+        let tabs = [
+            WorkspaceTab::Browser,
+            WorkspaceTab::Playlist,
+            WorkspaceTab::ChannelRack,
+            WorkspaceTab::PianoRoll,
+            WorkspaceTab::Mixer,
+        ];
+        assert!(tabs.iter().all(|tab| dock.find_tab(tab).is_some()));
+        let serialized = workspace_layout_bytes(&dock).unwrap();
+        let restored: DockState<WorkspaceTab> = serde_json::from_slice(&serialized).unwrap();
+        assert!(tabs.iter().all(|tab| restored.find_tab(tab).is_some()));
+        assert_eq!(restored.main_surface().num_tabs(), 5);
     }
 }

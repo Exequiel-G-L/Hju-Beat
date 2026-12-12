@@ -1,6 +1,6 @@
 # Hjú Beat
 
-DAW modular para Hjú System, escrito en Rust 2021. Esta etapa implementa un primer espacio de trabajo oscuro con navegación de módulos para Playlist, Channel Rack, Piano Roll y Mixer.
+DAW modular para Hjú System, escrito en Rust 2021 y egui. La interfaz usa paneles acoplables en una sola ventana para organizar la Playlist, Piano Roll, Channel Rack, Mixer y Browser.
 
 ## Ejecutar
 
@@ -8,27 +8,27 @@ DAW modular para Hjú System, escrito en Rust 2021. Esta etapa implementa un pri
 cargo run
 ```
 
-La ventana se inicia a 1360 × 860 px. Atajos: F5 Playlist, F6 Channel Rack, F7 Piano Roll y F9 Mixer.
+La ventana inicia a 1360 × 860 px. Atajos para enfocar los paneles: F5 Playlist, F6 Channel Rack, F7 Piano Roll y F9 Mixer. Arrastra las pestañas para moverlas, apilarlas y redimensionar divisiones; guarda y restaura la disposición con `Save layout` y `Reset layout`. El último layout también se guarda al salir en `hju-beat-layout.json`.
 
 ## Crear una canción
 
 - **Channel Rack:** cuatro patrones con canales Kick/Hat y secuenciador de 16 pasos.
 - **Playlist:** organiza clips de patrones en una rejilla de 16 compases.
-- **Piano Roll:** rejilla de tres octavas; crea y elimina notas por clic, selecciona velocidad y duración.
-- **Mixer:** controles de ganancia/pan para cada insert y slots de efectos.
-- **Transporte:** Play/Stop, BPM, guardado/carga de proyecto y exportación WAV PCM16 estéreo.
+- **Piano Roll:** rejilla de tres octavas; crea y elimina notas, selecciona velocidad y duración.
+- **Mixer:** controles de ganancia/pan por insert y slots de efectos.
+- **Transporte:** Play/Stop, BPM, patrón, guardado/carga de proyecto y exportación WAV PCM16 estéreo.
 
-La UI separa herramientas por espacios de trabajo y utiliza un browser lateral para contenidos del proyecto y candidatos de plugins. El comportamiento toma como referencia conceptos del flujo de FL Studio (patrones del Channel Rack organizados como clips de Playlist y herramientas independientes para Piano Roll y Mixer), con estilos y componentes propios.
+El flujo toma como referencia el Channel Rack por patrones y su organización en clips de Playlist, con herramientas que se pueden mover y acoplar dentro del escritorio. El logo de Hjú Beat se encuentra en `assets/brand`.
 
 ## Arquitectura y límites actuales
 
-- `src/engine.rs`: salida CPAL; callback sin mutex y comandos en ring buffers acotados.
+- `src/engine.rs`: salida CPAL, callback sin mutex y comandos en ring buffers acotados.
 - `src/sequencer.rs`, `src/mixer.rs`: patrones, reloj, notas MIDI, clips y mezcla.
 - `src/export.rs`: render offline WAV 48 kHz PCM16.
-- `src/plugin_host.rs`: escaneo de candidatos y carga dinámica; todavía no implementa la ABI para instanciar/procesar plugins VST3/CLAP.
-- `src/ui.rs`: espacios de trabajo y controles egui.
+- `src/plugin_host.rs`: escaneo y carga dinámica; aún no instancia/procesa VST3/CLAP.
+- `src/ui.rs`: Browser y paneles del DAW en layout egui_dock serializable.
 
-Los controles Sampler/Instrument y las categorías del Browser son placeholders visuales por ahora; el sintetizador de prueba actual produce tonos simples. La siguiente etapa debe conectar instrumentos internos reales y procesamiento de efectos antes de habilitar plugins de terceros.
+Sampler, instrumentos y efectos siguen en desarrollo; el sintetizador actual produce tonos de prueba. Surge XT es el primer plugin objetivo, pero su instalación y carga quedan para cuando el host CLAP procese audio de forma segura.
 
 ## Comprobaciones
 
