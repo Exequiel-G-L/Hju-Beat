@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 23161)
-Total output lines: 2240
+Warning: truncated output (original token count: 24000)
+Total output lines: 2304
 
 use crate::{
     engine::AudioEngine,
@@ -206,6 +206,10 @@ impl TabViewer for WorkspaceViewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        if ui.input(|input| input.pointer.any_pressed()) {
+            self.app.piano_keyboard_focused =
+                *tab == WorkspaceTab::PianoRoll && ui.rect_contains_pointer(ui.max_rect());
+        }
         match tab {
             WorkspaceTab::Browser => self.app.draw_browser(ui),
             WorkspaceTab::Playlist => self.app.draw_playlist(ui),
@@ -252,6 +256,9 @@ pub struct HjuBeatApp {
     active_keyboard_notes: HashMap<egui::Key, u8>,
     rotary_drag_origin: Option<(egui::Id, f32)>,
     show_shortcuts: bool,
+    piano_keyboard_focused: bool,
+    maximize_request: Option<WorkspaceTab>,
+    maximized_restore: Option<(WorkspaceTab, egui::Pos2, Vec2)>,
 }
 
 fn pitch_name(pitch: u8) -> String {
@@ -388,6 +395,9 @@ impl Default for HjuBeatApp {
             panel_geometries: default_panel_geometries(),
             rotary_drag_origin: None,
             show_shortcuts: false,
+            piano_keyboard_focused: false,
+            maximize_request: None,
+            maximized_restore: None,
         }
     }
 }
@@ -650,10 +660,11 @@ impl HjuBeatApp {
     }
 
     fn process_keyboard(&mut self, ctx: &egui::Context) {
-        let piano_active = self
-            .dock_state
-            .find_active_focused()
-            .is_some_and(|(_, tab)| *tab == WorkspaceTab::PianoRoll);
+        let piano_active = self.piano_keyboard_focused
+            || self
+                .dock_state
+                .find_active_focused()
+                .is_some_and(|(_, tab)| *tab == WorkspaceTab::PianoRoll);
         let text_input_active = ctx.wants_keyboard_input();
         let actions = ctx.input(|input| {
             let control = input.modifiers.ctrl;
@@ -1050,68 +1061,13 @@ impl HjuBeatApp {
                 .color(TEXT_DIM),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let selected = self.selected_note;
-                let velocity_changed = if let Some(index) = selected {
-                    ui.add(
-                        egui::Slider::new(&mut self.notes[index].velocity, 1..=127)
-                            .text("Velocity"),
-                    )
-                    .changed()
-                } else {
-                    ui.add(
-                        egui::Slider::new(&mut self.note_velocity, 1..=127)
-                            .text("New note velocity"),
-                    )
-                    .changed()
-                };
-                if velocity_changed {
-                    if let Some(index) = selected {
-                        self.sync_piano_note(index);
-                    }
-                }
-
-                egui::ComboBox::from_id_salt("piano-note-length")
-      …3161 tokens truncated…                          note_rect.left_center() + Vec2::new(5.0, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            format!("{} · v{}", pitch_name(note.pitch), note.velocity),
-                            egui::FontId::proportional(9.0),
-                            Color32::from_rgb(19, 32, 26),
-                        );
-                    }
-                    let handle_width = width.min(9.0).max(5.0);
-                    let handle = egui::Rect::from_min_max(
-                        egui::pos2(note_rect.right() - handle_width, note_rect.top() + 2.0),
-                        egui::pos2(note_rect.right() - 1.0, note_rect.bottom() - 2.0),
-                    );
-                    painter.rect_filled(handle, 2.0, Color32::from_rgb(43, 114, 81));
-
-                    let response = ui.interact(
-                        note_rect,
-                        ui.make_persistent_id(("piano-note", index)),
-                        egui::Sense::click_and_drag(),
-                    );
-                    if response.secondary_clicked() {
-                        self.notes.remove(index);
-                        self.selected_note = None;
-                        self.piano_gesture = None;
-                        self.sync_piano_notes();
-                        break;
-                    }
-                    if response.clicked() {
-                        self.selected_note = Some(index);
-                        let steps = (note.duration as f32 / TICKS_PER_STEP as f32)
-                            .round()
-                            .max(1.0) as u32;
-                        self.note_length_steps = steps;
-                    }
-                    if response.drag_started() {
-                        let pointer = response
-                            .interact_pointer_pos()
-                            .unwrap_or(note_rect.right_center());
-                        let resize_edge = pointer.x >= note_rect.right() - 10.0;
-                        let drag_delta = response.drag_delta();
-                        self.piano_gesture = Some(PianoGesture {
-                            note_index: index,
+                let is_maximized = self
+                    .maximized_restore
+                    .is_some_and(|(tab, _, _)| tab == WorkspaceTab::PianoRoll);
+                if ui
+                    .small_button(if is_maximized { "❐" } else { "□" })
+                    .on_hover_text(if is_maximized {
+                …4000 tokens truncated…          note_index: index,
                             mode: if resize_edge {
                                 PianoGestureMode::Resize
                             } else {
@@ -1918,6 +1874,7 @@ impl eframe::App for HjuBeatApp {
                     .inner_margin(egui::Margin::same(5.0)),
             )
             .show(ctx, |ui| {
+                let workspace_rect = ui.max_rect();
                 let mut dock_state =
                     std::mem::replace(&mut self.dock_state, DockState::new(Vec::new()));
                 let mut viewer = WorkspaceViewer { app: self };
@@ -1928,6 +1885,42 @@ impl eframe::App for HjuBeatApp {
                     .tab_context_menus(false)
                     .style(egui_dock::Style::from_egui(ui.style().as_ref()))
                     .show_inside(ui, &mut viewer);
+                if let Some(tab) = self.maximize_request.take() {
+                    if let Some((surface, _, _)) = dock_state.find_tab(&tab) {
+                        let restore = self
+                            .maximized_restore
+                            .filter(|(restore_tab, _, _)| *restore_tab == tab);
+                        if let Some((_, position, size)) = restore {
+                            if let Some(window) = dock_state.get_window_state_mut(surface) {
+                                window.set_position(position).set_size(size);
+                            }
+                            self.maximized_restore = None;
+                        } else {
+                            let rect = if surface.is_main() {
+                                let location = dock_state.find_tab(&tab).unwrap();
+                                let floating = dock_state.detach_tab(location, workspace_rect);
+                                dock_state
+                                    .get_window_state(floating)
+                                    .map(|state| state.rect())
+                            } else {
+                                dock_state
+                                    .get_window_state(surface)
+                                    .map(|state| state.rect())
+                            };
+                            if let Some(rect) = rect {
+                                self.maximized_restore = Some((tab, rect.min, rect.size()));
+                                if let Some((floating, _, _)) = dock_state.find_tab(&tab) {
+                                    if let Some(window) = dock_state.get_window_state_mut(floating)
+                                    {
+                                        window
+                                            .set_position(workspace_rect.min)
+                                            .set_size(workspace_rect.size());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 self.dock_state = dock_state;
             });
     }
