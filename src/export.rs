@@ -1,7 +1,7 @@
 //! Offline stereo WAV rendering for the Hjú Engine asset pipeline.
 use crate::{
     mixer::Mixer,
-    sequencer::{midi_frequency, Channel, Note, PPQ},
+    sequencer::{midi_frequency, Channel, Clip, Note, StepPattern, PPQ, TICKS_PER_BAR},
 };
 use std::path::Path;
 
@@ -14,6 +14,24 @@ pub fn render_pattern_wav(
     notes: &[Note],
     mixer: &Mixer,
     bpm: f64,
+) -> Result<u64, String> {
+    let patterns = vec![channels
+        .iter()
+        .map(|channel| channel.pattern.clone())
+        .collect()];
+    render_song_wav(path, channels, &patterns, &[], notes, mixer, bpm, 0)
+}
+
+/// Render the playlist as stereo PCM16, looping the piano-roll notes once per bar.
+pub fn render_song_wav(
+    path: &Path,
+    channels: &[Channel],
+    patterns: &[Vec<StepPattern>],
+    clips: &[Clip],
+    notes: &[Note],
+    mixer: &Mixer,
+    bpm: f64,
+    fallback_pattern: usize,
 ) -> Result<u64, String> {
     let bpm = bpm.clamp(30.0, 300.0);
     let samples_per_step = (EXPORT_SAMPLE_RATE as f64 * 60.0 / bpm / 4.0)
@@ -28,17 +46,38 @@ pub fn render_pattern_wav(
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
     let mut phases = vec![0.0_f32; channels.len() + notes.len()];
     let master_gain = mixer.master.gain.clamp(0.0, 2.0);
-    let frame_count = samples_per_step * 16;
+    let samples_per_bar = samples_per_step * 16;
+    let bars = clips
+        .iter()
+        .map(|clip| (clip.start_tick / TICKS_PER_BAR + clip.length_ticks / TICKS_PER_BAR) as usize)
+        .max()
+        .unwrap_or(1)
+        .clamp(1, 64);
+    let frame_count = samples_per_bar * bars;
     let ticks_per_sample = bpm * PPQ as f64 / (60.0 * EXPORT_SAMPLE_RATE as f64);
     let attack_ticks = (bpm * PPQ as f64 * 0.005 / 60.0).max(1.0);
     let release_ticks = (bpm * PPQ as f64 * 0.025 / 60.0).max(1.0);
 
     for frame in 0..frame_count {
-        let step = frame / samples_per_step;
+        let bar = frame / samples_per_bar;
+        let local_frame = frame % samples_per_bar;
+        let step = local_frame / samples_per_step;
+        let pattern_index = clips
+            .iter()
+            .find(|clip| {
+                let start = (clip.start_tick / TICKS_PER_BAR) as usize;
+                bar >= start && bar < start + (clip.length_ticks / TICKS_PER_BAR) as usize
+            })
+            .map(|clip| clip.pattern_index)
+            .unwrap_or(fallback_pattern);
         let mut left = 0.0_f32;
         let mut right = 0.0_f32;
         for (index, channel) in channels.iter().enumerate() {
-            if !channel.pattern.is_on(step) {
+            if !patterns
+                .get(pattern_index)
+                .and_then(|p| p.get(index))
+                .is_some_and(|lane| lane.is_on(step))
+            {
                 continue;
             }
             phases[index] += std::f32::consts::TAU * channel.frequency / EXPORT_SAMPLE_RATE as f32;
@@ -49,7 +88,7 @@ pub fn render_pattern_wav(
             left += sample * (1.0 - pan).sqrt();
             right += sample * (1.0 + pan).sqrt();
         }
-        let tick = frame as f64 * ticks_per_sample;
+        let tick = local_frame as f64 * ticks_per_sample;
         for (index, note) in notes.iter().enumerate() {
             let start = note.start_tick as f64;
             let end = start + note.duration as f64;
@@ -112,6 +151,42 @@ mod tests {
         assert!(reader
             .into_samples::<i16>()
             .any(|sample| sample.unwrap() != 0));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn renders_playlist_length_and_pattern_selection() {
+        let mut first = vec![StepPattern::default()];
+        let mut second = vec![StepPattern::default()];
+        first[0].steps[0] = true;
+        second[0].steps[8] = true;
+        let clips = [
+            Clip {
+                start_tick: 0,
+                length_ticks: TICKS_PER_BAR,
+                pattern_index: 0,
+            },
+            Clip {
+                start_tick: TICKS_PER_BAR,
+                length_ticks: TICKS_PER_BAR,
+                pattern_index: 1,
+            },
+        ];
+        let path = std::env::temp_dir().join(format!("hju-song-export-{}.wav", std::process::id()));
+        let frames = render_song_wav(
+            &path,
+            &[Channel::kick()],
+            &[first, second],
+            &clips,
+            &[],
+            &Mixer::default(),
+            120.0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(frames, 192_000);
+        let reader = hound::WavReader::open(&path).unwrap();
+        assert_eq!(reader.duration(), frames as u32);
         std::fs::remove_file(path).unwrap();
     }
 }

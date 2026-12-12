@@ -3,7 +3,7 @@ use crate::{
     mixer::Mixer,
     plugin_host,
     project::ProjectDocument,
-    sequencer::{Channel, MasterClock, Note, StepPattern},
+    sequencer::{Channel, Clip, MasterClock, Note, StepPattern, TICKS_PER_BAR, TICKS_PER_STEP},
 };
 use std::path::Path;
 pub struct HjuBeatApp {
@@ -18,10 +18,19 @@ pub struct HjuBeatApp {
     audio_error: Option<String>,
     plugins: Vec<plugin_host::PluginDescriptor>,
     notes: Vec<Note>,
+    clips: Vec<Clip>,
     selected_pattern: usize,
     export_status: Option<String>,
     project_path: String,
     project_status: Option<String>,
+    note_velocity: u8,
+}
+
+fn pitch_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+    ];
+    format!("{}{}", NAMES[(pitch % 12) as usize], pitch / 12 - 1)
 }
 impl Default for HjuBeatApp {
     fn default() -> Self {
@@ -43,7 +52,7 @@ impl Default for HjuBeatApp {
             vec![StepPattern::default(); channels.len()],
         ];
         let (engine, midi_connection, audio_error, midi_status) =
-            match AudioEngine::new(channels.clone(), MasterClock::default()) {
+            match AudioEngine::new(channels.clone(), patterns.clone(), MasterClock::default()) {
                 Ok((engine, midi_sender)) => {
                     match crate::midi::MidiInputConnection::connect_first(midi_sender) {
                         Ok(connection) => {
@@ -72,10 +81,12 @@ impl Default for HjuBeatApp {
             audio_error,
             plugins: plugin_host::scan_system_paths(),
             notes: Vec::new(),
+            clips: Vec::new(),
             selected_pattern: 0,
             export_status: None,
             project_path: "hju-beat-project.json".into(),
             project_status: None,
+            note_velocity: 100,
         }
     }
 }
@@ -89,6 +100,7 @@ impl HjuBeatApp {
             patterns: self.patterns.clone(),
             mixer: self.mixer.clone(),
             notes: self.notes.clone(),
+            clips: self.clips.clone(),
             selected_pattern: self.selected_pattern,
         }
     }
@@ -99,13 +111,25 @@ impl HjuBeatApp {
             engine.set_playing(false);
             engine.set_bpm(self.clock.bpm as f32);
             engine.set_master_gain(self.mixer.master.gain);
+            engine.set_default_pattern(self.selected_pattern);
             for (index, track) in self.mixer.tracks.iter().enumerate() {
                 engine.set_channel_mix(index, track.gain, track.pan);
             }
-            for (channel_index, channel) in self.channels.iter().enumerate() {
-                for step in 0..16 {
-                    engine.set_step(channel_index, step, channel.pattern.is_on(step));
+            for (pattern_index, pattern) in self.patterns.iter().enumerate() {
+                for (channel_index, lane) in pattern.iter().enumerate() {
+                    for step in 0..16 {
+                        engine.set_step(pattern_index, channel_index, step, lane.is_on(step));
+                    }
                 }
+            }
+            for bar in 0..64 {
+                engine.set_arrangement_bar(bar, None);
+            }
+            for clip in &self.clips {
+                engine.set_arrangement_bar(
+                    (clip.start_tick / TICKS_PER_BAR) as usize,
+                    Some(clip.pattern_index),
+                );
             }
         }
         self.sync_piano_notes();
@@ -156,11 +180,9 @@ impl eframe::App for HjuBeatApp {
                     for (channel_index, channel) in self.channels.iter_mut().enumerate() {
                         channel.pattern =
                             self.patterns[self.selected_pattern][channel_index].clone();
-                        if let Some(engine) = &mut self.engine {
-                            for step in 0..16 {
-                                engine.set_step(channel_index, step, channel.pattern.is_on(step));
-                            }
-                        }
+                    }
+                    if let Some(engine) = &mut self.engine {
+                        engine.set_default_pattern(self.selected_pattern);
                     }
                 }
                 ui.label("Hjú Beat • Audio workstation");
@@ -199,6 +221,7 @@ impl eframe::App for HjuBeatApp {
                                 self.mixer = project.mixer;
                                 self.clock.bpm = project.bpm;
                                 self.notes = project.notes;
+                                self.clips = project.clips;
                                 self.selected_pattern = project.selected_pattern;
                                 for (index, channel) in self.channels.iter_mut().enumerate() {
                                     channel.pattern =
@@ -242,7 +265,12 @@ impl eframe::App for HjuBeatApp {
                             pattern.toggle(step);
                             self.channels[channel_index].pattern = pattern.clone();
                             if let Some(engine) = &mut self.engine {
-                                engine.set_step(channel_index, step, pattern.is_on(step));
+                                engine.set_step(
+                                    self.selected_pattern,
+                                    channel_index,
+                                    step,
+                                    pattern.is_on(step),
+                                );
                             }
                         }
                     }
@@ -282,28 +310,152 @@ impl eframe::App for HjuBeatApp {
                         }
                     }
                 });
-                cols[1].heading("Plugin Browser / Piano Roll");
+                cols[1].heading("Playlist · 16 bars");
+                egui::Grid::new("playlist")
+                    .striped(true)
+                    .show(&mut cols[1], |ui| {
+                        ui.label("Bar");
+                        for bar in 0..16 {
+                            let pattern = self
+                                .clips
+                                .iter()
+                                .find(|clip| clip.start_tick == bar as u64 * TICKS_PER_BAR)
+                                .map(|clip| clip.pattern_index);
+                            let title = pattern.map_or("＋".to_owned(), |p| format!("P{}", p + 1));
+                            let fill = if pattern.is_some() {
+                                egui::Color32::from_rgb(76, 120, 176)
+                            } else {
+                                egui::Color32::from_gray(42)
+                            };
+                            if ui
+                                .add_sized([32.0, 25.0], egui::Button::new(title).fill(fill))
+                                .on_hover_text(format!(
+                                    "Bar {} · click to place/remove selected pattern",
+                                    bar + 1
+                                ))
+                                .clicked()
+                            {
+                                if let Some(index) = self
+                                    .clips
+                                    .iter()
+                                    .position(|clip| clip.start_tick == bar as u64 * TICKS_PER_BAR)
+                                {
+                                    self.clips.remove(index);
+                                    if let Some(engine) = &mut self.engine {
+                                        engine.set_arrangement_bar(bar, None);
+                                    }
+                                } else {
+                                    self.clips.push(Clip {
+                                        start_tick: bar as u64 * TICKS_PER_BAR,
+                                        length_ticks: TICKS_PER_BAR,
+                                        pattern_index: self.selected_pattern,
+                                    });
+                                    if let Some(engine) = &mut self.engine {
+                                        engine
+                                            .set_arrangement_bar(bar, Some(self.selected_pattern));
+                                    }
+                                }
+                            }
+                        }
+                        ui.end_row();
+                        ui.label("Pattern");
+                        for _ in 0..16 {
+                            ui.label("────");
+                        }
+                        ui.end_row();
+                    });
+                cols[1].separator();
+                cols[1].heading("Piano Roll · C3–B4");
+                cols[1].horizontal(|ui| {
+                    ui.label("Velocity");
+                    ui.add(egui::Slider::new(&mut self.note_velocity, 1..=127));
+                });
+                egui::ScrollArea::vertical()
+                    .max_height(290.0)
+                    .show(&mut cols[1], |ui| {
+                        egui::Grid::new("piano_roll")
+                            .striped(true)
+                            .spacing([2.0, 2.0])
+                            .show(ui, |ui| {
+                                ui.label("Key");
+                                for step in 0..16 {
+                                    ui.label(format!("{}", step + 1));
+                                }
+                                ui.end_row();
+                                let mut changed = false;
+                                for pitch in (48..=71).rev() {
+                                    ui.label(pitch_name(pitch));
+                                    for step in 0..16 {
+                                        let tick = step as u64 * TICKS_PER_STEP;
+                                        let active = self.notes.iter().any(|note| {
+                                            note.pitch == pitch && note.start_tick == tick
+                                        });
+                                        let color = if active {
+                                            egui::Color32::from_rgb(87, 184, 136)
+                                        } else if pitch % 12 == 1
+                                            || pitch % 12 == 3
+                                            || pitch % 12 == 6
+                                            || pitch % 12 == 8
+                                            || pitch % 12 == 10
+                                        {
+                                            egui::Color32::from_gray(35)
+                                        } else {
+                                            egui::Color32::from_gray(53)
+                                        };
+                                        if ui
+                                            .add_sized(
+                                                [20.0, 16.0],
+                                                egui::Button::new(if active { "■" } else { " " })
+                                                    .fill(color),
+                                            )
+                                            .clicked()
+                                        {
+                                            if let Some(index) =
+                                                self.notes.iter().position(|note| {
+                                                    note.pitch == pitch && note.start_tick == tick
+                                                })
+                                            {
+                                                self.notes.remove(index);
+                                            } else if self.notes.len() < 128 {
+                                                self.notes.push(Note {
+                                                    pitch,
+                                                    velocity: self.note_velocity,
+                                                    start_tick: tick,
+                                                    duration: TICKS_PER_STEP as u32,
+                                                });
+                                            }
+                                            changed = true;
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                                if changed {
+                                    self.sync_piano_notes();
+                                }
+                            });
+                    });
+                cols[1].separator();
+                cols[1].heading("Plugin Browser");
                 cols[1].label(format!("{} plugin module(s) found", self.plugins.len()));
                 for plugin in self.plugins.iter().take(6) {
                     cols[1].label(format!("{:?} · {}", plugin.format, plugin.name));
                 }
                 cols[1].separator();
                 cols[1].label("MIDI notes (pitch / velocity / ticks)");
-                if cols[1].button("Export pattern to WAV").clicked() {
+                if cols[1].button("Export song to WAV").clicked() {
                     let path = std::env::current_dir()
                         .unwrap_or_default()
                         .join("hju-beat-export.wav");
-                    let mut render_channels = self.channels.clone();
-                    for (index, channel) in render_channels.iter_mut().enumerate() {
-                        channel.pattern = self.patterns[self.selected_pattern][index].clone();
-                    }
                     self.export_status = Some(
-                        match crate::export::render_pattern_wav(
+                        match crate::export::render_song_wav(
                             &path,
-                            &render_channels,
+                            &self.channels,
+                            &self.patterns,
+                            &self.clips,
                             &self.notes,
                             &self.mixer,
                             self.clock.bpm,
+                            self.selected_pattern,
                         ) {
                             Ok(frames) => format!("Wrote {frames} frames: {}", path.display()),
                             Err(error) => format!("WAV export failed: {error}"),
@@ -312,37 +464,6 @@ impl eframe::App for HjuBeatApp {
                 }
                 if let Some(status) = &self.export_status {
                     cols[1].label(status);
-                }
-                if cols[1].button("＋ Add C4 note").clicked() {
-                    if self.notes.len() < 128 {
-                        let note = Note {
-                            pitch: 60,
-                            velocity: 100,
-                            start_tick: 0,
-                            duration: 240,
-                        };
-                        let index = self.notes.len();
-                        self.notes.push(note);
-                        if let Some(engine) = &mut self.engine {
-                            engine.set_piano_note(index, Some(note));
-                        }
-                    }
-                }
-                let mut remove_note = None;
-                for (index, note) in self.notes.iter().enumerate() {
-                    cols[1].horizontal(|ui| {
-                        ui.label(format!(
-                            "{} · vel {} · {} + {} ticks",
-                            note.pitch, note.velocity, note.start_tick, note.duration
-                        ));
-                        if ui.small_button("×").clicked() {
-                            remove_note = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = remove_note {
-                    self.notes.remove(index);
-                    self.sync_piano_notes();
                 }
             });
         });

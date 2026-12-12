@@ -1,7 +1,7 @@
 //! Versioned, portable JSON project-file format.
 use crate::{
     mixer::{EffectSlot, Mixer, MixerTrack},
-    sequencer::{Channel, Note, StepPattern},
+    sequencer::{Channel, Clip, Note, StepPattern, TICKS_PER_BAR},
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -18,6 +18,7 @@ pub struct ProjectDocument {
     pub patterns: Vec<Vec<StepPattern>>,
     pub mixer: Mixer,
     pub notes: Vec<Note>,
+    pub clips: Vec<Clip>,
     pub selected_pattern: usize,
 }
 
@@ -73,6 +74,28 @@ impl ProjectDocument {
                 return Err("MIDI notes require pitch/velocity 0-127 and positive duration".into());
             }
         }
+        if self.notes.len() > 128 {
+            return Err("Projects may contain at most 128 piano-roll notes".into());
+        }
+        if self.clips.len() > 64 {
+            return Err("Projects may contain at most 64 playlist bars".into());
+        }
+        let mut occupied_bars = [false; 64];
+        for clip in &self.clips {
+            if clip.pattern_index >= PATTERN_COUNT
+                || clip.start_tick % TICKS_PER_BAR != 0
+                || clip.length_ticks != TICKS_PER_BAR
+            {
+                return Err(
+                    "Playlist clips must fill one bar and reference a valid pattern".into(),
+                );
+            }
+            let bar = (clip.start_tick / TICKS_PER_BAR) as usize;
+            if bar >= occupied_bars.len() || occupied_bars[bar] {
+                return Err("Playlist bars must be unique and within the 64-bar range".into());
+            }
+            occupied_bars[bar] = true;
+        }
         for track in self
             .mixer
             .tracks
@@ -117,6 +140,9 @@ impl ProjectDocument {
         let notes: Vec<_> = self.notes.iter().map(|n| json!({
             "pitch": n.pitch, "velocity": n.velocity, "start_tick": n.start_tick, "duration": n.duration
         })).collect();
+        let clips: Vec<_> = self.clips.iter().map(|c| json!({
+            "start_tick": c.start_tick, "length_ticks": c.length_ticks, "pattern_index": c.pattern_index
+        })).collect();
         json!({
             "schema_version": self.schema_version,
             "bpm": self.bpm,
@@ -124,6 +150,7 @@ impl ProjectDocument {
             "patterns": patterns,
             "mixer": { "tracks": tracks, "master": track_to_json(&self.mixer.master) },
             "notes": notes,
+            "clips": clips,
             "selected_pattern": self.selected_pattern
         })
     }
@@ -159,6 +186,19 @@ impl ProjectDocument {
                 })
             })
             .collect::<Result<_, String>>()?;
+        let clips = array(field(value, "clips")?, "clips")?
+            .iter()
+            .map(|clip| {
+                Ok(Clip {
+                    start_tick: u64_value(field(clip, "start_tick")?, "clip.start_tick")?,
+                    length_ticks: u64_value(field(clip, "length_ticks")?, "clip.length_ticks")?,
+                    pattern_index: usize_value(
+                        field(clip, "pattern_index")?,
+                        "clip.pattern_index",
+                    )?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
         Ok(Self {
             schema_version: u32_value(field(value, "schema_version")?, "schema_version")?,
             bpm: number(field(value, "bpm")?, "bpm")?,
@@ -166,6 +206,7 @@ impl ProjectDocument {
             patterns,
             mixer: Mixer { tracks, master },
             notes,
+            clips,
             selected_pattern: usize_value(field(value, "selected_pattern")?, "selected_pattern")?,
         })
     }
@@ -297,6 +338,7 @@ mod tests {
                 start_tick: 120,
                 duration: 240,
             }],
+            clips: vec![],
             selected_pattern: 2,
         }
     }

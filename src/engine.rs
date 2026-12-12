@@ -79,14 +79,21 @@ pub enum EngineCommand {
         note: Option<crate::sequencer::Note>,
     },
     SetStep {
+        pattern: usize,
         channel: usize,
         step: usize,
         enabled: bool,
     },
+    SetArrangementBar {
+        bar: usize,
+        pattern: Option<usize>,
+    },
+    SetDefaultPattern(usize),
 }
 impl AudioEngine {
     pub fn new(
         mut channels: Vec<Channel>,
+        mut patterns: Vec<Vec<crate::sequencer::StepPattern>>,
         mut clock: MasterClock,
     ) -> Result<(Self, MidiEventProducer), String> {
         let host = cpal::default_host();
@@ -108,7 +115,10 @@ impl AudioEngine {
         let mut note_triggered = [false; PIANO_NOTE_CAPACITY];
         let mut voices = [Voice::SILENT; PIANO_NOTE_CAPACITY];
         let mut live_voices = [LiveVoice::SILENT; LIVE_MIDI_VOICE_COUNT];
+        let mut arrangement = [None; 64];
+        let mut default_pattern = 0_usize;
         let mut last_note_scan_tick = u64::MAX;
+        let mut last_note_loop = u64::MAX;
         let callback = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
             while let Some(command) = consumer.try_pop() {
                 match command {
@@ -121,6 +131,7 @@ impl AudioEngine {
                             voices.fill(Voice::SILENT);
                             live_voices.fill(LiveVoice::SILENT);
                             last_note_scan_tick = u64::MAX;
+                            last_note_loop = u64::MAX;
                         }
                     }
                     EngineCommand::SetBpm(v) => {
@@ -143,14 +154,27 @@ impl AudioEngine {
                             voices[index] = Voice::SILENT;
                         }
                     }
+                    EngineCommand::SetDefaultPattern(pattern) => {
+                        if pattern < patterns.len() {
+                            default_pattern = pattern;
+                        }
+                    }
+                    EngineCommand::SetArrangementBar { bar, pattern } => {
+                        if bar < arrangement.len() {
+                            arrangement[bar] = pattern.filter(|p| *p < patterns.len());
+                        }
+                    }
                     EngineCommand::SetStep {
+                        pattern,
                         channel,
                         step,
                         enabled,
                     } => {
-                        if let Some(channel) = channels.get_mut(channel) {
-                            if let Some(cell) = channel.pattern.steps.get_mut(step) {
-                                *cell = enabled;
+                        if let Some(lanes) = patterns.get_mut(pattern) {
+                            if let Some(lane) = lanes.get_mut(channel) {
+                                if let Some(cell) = lane.steps.get_mut(step) {
+                                    *cell = enabled;
+                                }
                             }
                         }
                     }
@@ -178,17 +202,28 @@ impl AudioEngine {
                 }
                 if playing {
                     let current_tick = tick_fraction as u64;
+                    let loop_index = current_tick / crate::sequencer::TICKS_PER_BAR;
+                    let bar_tick = current_tick % crate::sequencer::TICKS_PER_BAR;
+                    if loop_index != last_note_loop {
+                        note_triggered.fill(false);
+                        last_note_loop = loop_index;
+                        last_note_scan_tick = u64::MAX;
+                    }
                     if current_tick != last_note_scan_tick {
                         for index in 0..PIANO_NOTE_CAPACITY {
                             if !note_triggered[index] {
                                 if let Some(note) = piano_notes[index] {
-                                    if note.start_tick <= current_tick {
+                                    if note.start_tick < crate::sequencer::TICKS_PER_BAR
+                                        && note.start_tick <= bar_tick
+                                    {
                                         voices[index] = Voice {
                                             active: true,
                                             frequency: midi_frequency(note.pitch),
                                             velocity: note.velocity as f32 / 127.0,
                                             phase: 0.0,
-                                            start_tick: note.start_tick,
+                                            start_tick: loop_index
+                                                * crate::sequencer::TICKS_PER_BAR
+                                                + note.start_tick,
                                             duration: note.duration,
                                         };
                                         note_triggered[index] = true;
@@ -198,10 +233,17 @@ impl AudioEngine {
                         }
                         last_note_scan_tick = current_tick;
                     }
-                    let step =
-                        ((tick_fraction as u64 / (crate::sequencer::PPQ as u64 / 4)) % 16) as usize;
+                    let current_tick = tick_fraction as u64;
+                    let step = (current_tick % crate::sequencer::TICKS_PER_BAR
+                        / crate::sequencer::TICKS_PER_STEP) as usize;
+                    let bar = ((current_tick / crate::sequencer::TICKS_PER_BAR) % 64) as usize;
+                    let pattern_index = arrangement[bar].unwrap_or(default_pattern);
                     for (index, ch) in channels.iter_mut().enumerate() {
-                        if ch.pattern.is_on(step) {
+                        let step_on = patterns
+                            .get(pattern_index)
+                            .and_then(|lanes| lanes.get(index))
+                            .is_some_and(|pattern| pattern.is_on(step));
+                        if step_on {
                             ch.phase +=
                                 std::f32::consts::TAU * ch.frequency / clock.sample_rate as f32;
                             let sample = ch.phase.sin() * ch.gain * track_gains[index];
@@ -287,12 +329,23 @@ impl AudioEngine {
     pub fn set_bpm(&mut self, bpm: f32) {
         let _ = self.commands.try_push(EngineCommand::SetBpm(bpm));
     }
-    pub fn set_step(&mut self, channel: usize, step: usize, enabled: bool) {
+    pub fn set_step(&mut self, pattern: usize, channel: usize, step: usize, enabled: bool) {
         let _ = self.commands.try_push(EngineCommand::SetStep {
+            pattern,
             channel,
             step,
             enabled,
         });
+    }
+    pub fn set_arrangement_bar(&mut self, bar: usize, pattern: Option<usize>) {
+        let _ = self
+            .commands
+            .try_push(EngineCommand::SetArrangementBar { bar, pattern });
+    }
+    pub fn set_default_pattern(&mut self, pattern: usize) {
+        let _ = self
+            .commands
+            .try_push(EngineCommand::SetDefaultPattern(pattern));
     }
     pub fn set_channel_mix(&mut self, channel: usize, gain: f32, pan: f32) {
         let _ = self
