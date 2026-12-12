@@ -91,6 +91,15 @@ impl HjuBeatApp {
                 }
             }
         }
+        self.sync_piano_notes();
+    }
+
+    fn sync_piano_notes(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            for index in 0..128 {
+                engine.set_piano_note(index, self.notes.get(index).copied());
+            }
+        }
     }
 }
 
@@ -274,6 +283,7 @@ impl eframe::App for HjuBeatApp {
                         match crate::export::render_pattern_wav(
                             &path,
                             &render_channels,
+                            &self.notes,
                             &self.mixer,
                             self.clock.bpm,
                         ) {
@@ -286,18 +296,35 @@ impl eframe::App for HjuBeatApp {
                     cols[1].label(status);
                 }
                 if cols[1].button("＋ Add C4 note").clicked() {
-                    self.notes.push(Note {
-                        pitch: 60,
-                        velocity: 100,
-                        start_tick: 0,
-                        duration: 240,
+                    if self.notes.len() < 128 {
+                        let note = Note {
+                            pitch: 60,
+                            velocity: 100,
+                            start_tick: 0,
+                            duration: 240,
+                        };
+                        let index = self.notes.len();
+                        self.notes.push(note);
+                        if let Some(engine) = &mut self.engine {
+                            engine.set_piano_note(index, Some(note));
+                        }
+                    }
+                }
+                let mut remove_note = None;
+                for (index, note) in self.notes.iter().enumerate() {
+                    cols[1].horizontal(|ui| {
+                        ui.label(format!(
+                            "{} · vel {} · {} + {} ticks",
+                            note.pitch, note.velocity, note.start_tick, note.duration
+                        ));
+                        if ui.small_button("×").clicked() {
+                            remove_note = Some(index);
+                        }
                     });
                 }
-                for note in &self.notes {
-                    cols[1].label(format!(
-                        "{} · vel {} · {} + {} ticks",
-                        note.pitch, note.velocity, note.start_tick, note.duration
-                    ));
+                if let Some(index) = remove_note {
+                    self.notes.remove(index);
+                    self.sync_piano_notes();
                 }
             });
         });

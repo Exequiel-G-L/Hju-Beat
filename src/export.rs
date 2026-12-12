@@ -1,5 +1,8 @@
 //! Offline stereo WAV rendering for the Hjú Engine asset pipeline.
-use crate::{mixer::Mixer, sequencer::Channel};
+use crate::{
+    mixer::Mixer,
+    sequencer::{midi_frequency, Channel, Note, PPQ},
+};
 use std::path::Path;
 
 pub const EXPORT_SAMPLE_RATE: u32 = 48_000;
@@ -8,6 +11,7 @@ pub const EXPORT_SAMPLE_RATE: u32 = 48_000;
 pub fn render_pattern_wav(
     path: &Path,
     channels: &[Channel],
+    notes: &[Note],
     mixer: &Mixer,
     bpm: f64,
 ) -> Result<u64, String> {
@@ -22,9 +26,12 @@ pub fn render_pattern_wav(
         sample_format: hound::SampleFormat::Int,
     };
     let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let mut phases = vec![0.0_f32; channels.len()];
+    let mut phases = vec![0.0_f32; channels.len() + notes.len()];
     let master_gain = mixer.master.gain.clamp(0.0, 2.0);
     let frame_count = samples_per_step * 16;
+    let ticks_per_sample = bpm * PPQ as f64 / (60.0 * EXPORT_SAMPLE_RATE as f64);
+    let attack_ticks = (bpm * PPQ as f64 * 0.005 / 60.0).max(1.0);
+    let release_ticks = (bpm * PPQ as f64 * 0.025 / 60.0).max(1.0);
 
     for frame in 0..frame_count {
         let step = frame / samples_per_step;
@@ -41,6 +48,23 @@ pub fn render_pattern_wav(
             let sample = phases[index].sin() * gain;
             left += sample * (1.0 - pan).sqrt();
             right += sample * (1.0 + pan).sqrt();
+        }
+        let tick = frame as f64 * ticks_per_sample;
+        for (index, note) in notes.iter().enumerate() {
+            let start = note.start_tick as f64;
+            let end = start + note.duration as f64;
+            if tick < start || tick >= end {
+                continue;
+            }
+            let envelope =
+                ((tick - start) / attack_ticks).min(1.0) * ((end - tick) / release_ticks).min(1.0);
+            let phase_index = channels.len() + index;
+            phases[phase_index] +=
+                std::f32::consts::TAU * midi_frequency(note.pitch) / EXPORT_SAMPLE_RATE as f32;
+            let sample =
+                phases[phase_index].sin() * note.velocity as f32 / 127.0 * 0.25 * envelope as f32;
+            left += sample * std::f32::consts::FRAC_1_SQRT_2;
+            right += sample * std::f32::consts::FRAC_1_SQRT_2;
         }
         let left = (left * master_gain).clamp(-1.0, 1.0);
         let right = (right * master_gain).clamp(-1.0, 1.0);
@@ -64,12 +88,30 @@ mod tests {
         let mut channel = Channel::kick();
         channel.pattern.steps[0] = true;
         let path = std::env::temp_dir().join(format!("hju-beat-{}.wav", std::process::id()));
-        let frames = render_pattern_wav(&path, &[channel], &Mixer::default(), 120.0).unwrap();
+        let frames = render_pattern_wav(&path, &[channel], &[], &Mixer::default(), 120.0).unwrap();
         let reader = hound::WavReader::open(&path).unwrap();
         assert_eq!(reader.spec().channels, 2);
         assert_eq!(reader.spec().sample_rate, EXPORT_SAMPLE_RATE);
         assert_eq!(reader.spec().bits_per_sample, 16);
         assert_eq!(frames, 96_000);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn includes_scheduled_piano_notes_in_the_export() {
+        let note = Note {
+            pitch: 69,
+            velocity: 127,
+            start_tick: 0,
+            duration: 120,
+        };
+        let path =
+            std::env::temp_dir().join(format!("hju-piano-export-{}.wav", std::process::id()));
+        render_pattern_wav(&path, &[], &[note], &Mixer::default(), 120.0).unwrap();
+        let reader = hound::WavReader::open(&path).unwrap();
+        assert!(reader
+            .into_samples::<i16>()
+            .any(|sample| sample.unwrap() != 0));
         std::fs::remove_file(path).unwrap();
     }
 }

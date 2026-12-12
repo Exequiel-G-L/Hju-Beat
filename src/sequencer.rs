@@ -1,6 +1,9 @@
 //! Musical data model: step patterns, piano-roll notes and the master clock.
 pub const PPQ: u32 = 960;
-#[derive(Clone, Debug)]
+pub fn midi_frequency(pitch: u8) -> f32 {
+    440.0 * 2.0_f32.powf((pitch as f32 - 69.0) / 12.0)
+}
+#[derive(Clone, Copy, Debug)]
 pub struct Note {
     pub pitch: u8,
     pub velocity: u8,
@@ -110,5 +113,10 @@ mod tests {
         let advanced = clock.ticks_per_sample() * clock.sample_rate;
         assert!((advanced - 1920.0).abs() < 0.001);
         assert!((clock.samples_per_step(4) - 6000.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn midi_pitch_69_is_standard_a4() {
+        assert!((midi_frequency(69) - 440.0).abs() < 0.001);
     }
 }
