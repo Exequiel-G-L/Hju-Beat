@@ -64,18 +64,35 @@ fn visit(path: &Path, out: &mut Vec<PluginDescriptor>, depth: usize) {
     };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() {
-            visit(&p, out, depth + 1);
-            continue;
-        }
         let ext = p
             .extension()
             .and_then(|x| x.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // On Windows a VST3 plugin is commonly a directory bundle ending in .vst3.
+        // Treat that bundle as one plugin instead of descending into its implementation DLL.
+        if ext == "vst3" && p.is_dir() {
+            out.push(PluginDescriptor {
+                name: p
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                format: PluginFormat::Vst3,
+                path: p,
+            });
+            continue;
+        }
+        if p.is_dir() {
+            visit(&p, out, depth + 1);
+            continue;
+        }
         let format = match ext.as_str() {
             "clap" => Some(PluginFormat::Clap),
-            "dll" if p.to_string_lossy().to_ascii_lowercase().contains("vst") => {
+            "dll"
+                if !p.to_string_lossy().to_ascii_lowercase().contains(".vst3")
+                    && p.to_string_lossy().to_ascii_lowercase().contains("vst") =>
+            {
                 Some(PluginFormat::Vst2)
             }
             "vst3" => Some(PluginFormat::Vst3),
@@ -94,6 +111,43 @@ fn visit(path: &Path, out: &mut Vec<PluginDescriptor>, depth: usize) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanner_recognizes_clap_and_vst3_bundles_without_listing_bundle_dlls() {
+        let root = std::env::temp_dir().join(format!(
+            "hju-plugin-scan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let bundle = root.join("Surge XT.vst3");
+        std::fs::create_dir_all(bundle.join("Contents/x86_64-win")).unwrap();
+        std::fs::write(bundle.join("Contents/x86_64-win/Surge.vst3"), b"fixture").unwrap();
+        std::fs::write(root.join("Basic Synth.clap"), b"fixture").unwrap();
+
+        let found = scan_paths(std::slice::from_ref(&root));
+        assert!(found
+            .iter()
+            .any(|p| p.name == "Surge XT" && p.format == PluginFormat::Vst3));
+        assert!(found
+            .iter()
+            .any(|p| p.name == "Basic Synth" && p.format == PluginFormat::Clap));
+        assert_eq!(
+            found
+                .iter()
+                .filter(|p| p.format == PluginFormat::Vst3)
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
 /// Loads a discovered module while retaining its lifetime. A dedicated format adapter must
 /// resolve the factory, lifecycle, threading and ABI contracts before processing audio.
 pub fn load_module(descriptor: PluginDescriptor) -> Result<Arc<LoadedModule>, String> {
@@ -103,3 +157,4 @@ pub fn load_module(descriptor: PluginDescriptor) -> Result<Arc<LoadedModule>, St
         _library: lib,
     }))
 }
+
