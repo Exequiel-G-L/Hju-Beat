@@ -6,7 +6,7 @@ use crate::{
     sequencer::{Channel, Clip, MasterClock, Note, StepPattern, TICKS_PER_BAR, TICKS_PER_STEP},
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,13 +20,37 @@ const GRID: Color32 = Color32::from_rgb(44, 48, 57);
 const TEXT_DIM: Color32 = Color32::from_rgb(150, 158, 172);
 const ACCENT: Color32 = Color32::from_rgb(113, 202, 157);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum WorkspaceTab {
     Browser,
     Playlist,
     ChannelRack,
     PianoRoll,
     Mixer,
+}
+
+const WORKSPACE_LAYOUT_VERSION: u32 = 2;
+
+#[derive(Deserialize, Serialize)]
+struct SavedWorkspace {
+    version: u32,
+    dock_state: DockState<WorkspaceTab>,
+}
+
+#[derive(Clone, Copy)]
+enum PianoGestureMode {
+    Move,
+    Resize,
+}
+
+#[derive(Clone, Copy)]
+struct PianoGesture {
+    note_index: usize,
+    mode: PianoGestureMode,
+    pointer_origin: egui::Pos2,
+    start_tick: u64,
+    start_pitch: u8,
+    start_duration: u32,
 }
 
 impl WorkspaceTab {
@@ -59,17 +83,60 @@ fn load_browser_history() -> BrowserHistory {
 
 fn default_workspace() -> DockState<WorkspaceTab> {
     let mut dock = DockState::new(vec![WorkspaceTab::Playlist]);
-    let tree = dock.main_surface_mut();
-    let [playlist, _browser] =
-        tree.split_left(NodeIndex::root(), 0.82, vec![WorkspaceTab::Browser]);
-    let [playlist, _piano] = tree.split_below(playlist, 0.56, vec![WorkspaceTab::PianoRoll]);
-    let [_playlist, rack] = tree.split_right(playlist, 0.70, vec![WorkspaceTab::ChannelRack]);
-    let _ = tree.split_below(rack, 0.58, vec![WorkspaceTab::Mixer]);
+    for tab in [
+        WorkspaceTab::Browser,
+        WorkspaceTab::ChannelRack,
+        WorkspaceTab::PianoRoll,
+        WorkspaceTab::Mixer,
+    ] {
+        add_floating_tab(&mut dock, tab);
+    }
     dock
 }
 
+fn floating_window_geometry(tab: WorkspaceTab) -> (egui::Pos2, Vec2) {
+    match tab {
+        WorkspaceTab::Browser => (egui::pos2(8.0, 116.0), Vec2::new(248.0, 620.0)),
+        WorkspaceTab::ChannelRack => (egui::pos2(266.0, 92.0), Vec2::new(650.0, 278.0)),
+        WorkspaceTab::PianoRoll => (egui::pos2(206.0, 352.0), Vec2::new(840.0, 450.0)),
+        WorkspaceTab::Mixer => (egui::pos2(1015.0, 126.0), Vec2::new(326.0, 610.0)),
+        WorkspaceTab::Playlist => (egui::pos2(250.0, 110.0), Vec2::new(850.0, 620.0)),
+    }
+}
+
+fn add_floating_tab(dock: &mut DockState<WorkspaceTab>, tab: WorkspaceTab) -> SurfaceIndex {
+    add_floating_tab_at(dock, tab, floating_window_geometry(tab))
+}
+
+fn add_floating_tab_at(
+    dock: &mut DockState<WorkspaceTab>,
+    tab: WorkspaceTab,
+    (position, size): (egui::Pos2, Vec2),
+) -> SurfaceIndex {
+    let surface = dock.add_window(vec![tab]);
+    if let Some(window) = dock.get_window_state_mut(surface) {
+        window.set_position(position).set_size(size);
+    }
+    surface
+}
+
+fn default_panel_geometries() -> HashMap<WorkspaceTab, (egui::Pos2, Vec2)> {
+    [
+        WorkspaceTab::Browser,
+        WorkspaceTab::ChannelRack,
+        WorkspaceTab::PianoRoll,
+        WorkspaceTab::Mixer,
+    ]
+    .into_iter()
+    .map(|tab| (tab, floating_window_geometry(tab)))
+    .collect()
+}
+
 fn workspace_layout_bytes(dock: &DockState<WorkspaceTab>) -> Result<Vec<u8>, serde_json::Error> {
-    let mut value = serde_json::to_value(dock)?;
+    let mut value = serde_json::to_value(SavedWorkspace {
+        version: WORKSPACE_LAYOUT_VERSION,
+        dock_state: dock.clone(),
+    })?;
     normalize_layout_geometry(&mut value, false);
     serde_json::to_vec_pretty(&value)
 }
@@ -101,9 +168,12 @@ fn load_workspace() -> DockState<WorkspaceTab> {
     let Ok(bytes) = std::fs::read(path) else {
         return default_workspace();
     };
-    let Ok(dock) = serde_json::from_slice::<DockState<WorkspaceTab>>(&bytes) else {
+    let Ok(saved) = serde_json::from_slice::<SavedWorkspace>(&bytes) else {
         return default_workspace();
     };
+    if saved.version != WORKSPACE_LAYOUT_VERSION {
+        return default_workspace();
+    }
     let has_any_panel = [
         WorkspaceTab::Browser,
         WorkspaceTab::Playlist,
@@ -112,9 +182,9 @@ fn load_workspace() -> DockState<WorkspaceTab> {
         WorkspaceTab::Mixer,
     ]
     .iter()
-    .any(|tab| dock.find_tab(tab).is_some());
+    .any(|tab| saved.dock_state.find_tab(tab).is_some());
     if has_any_panel {
-        dock
+        saved.dock_state
     } else {
         default_workspace()
     }
@@ -144,10 +214,6 @@ impl TabViewer for WorkspaceViewer<'_> {
     fn closeable(&mut self, _tab: &mut Self::Tab) -> bool {
         true
     }
-
-    fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {
-        false
-    }
 }
 
 pub struct HjuBeatApp {
@@ -171,11 +237,15 @@ pub struct HjuBeatApp {
     project_status: Option<String>,
     note_velocity: u8,
     note_length_steps: u32,
+    piano_snap_steps: u32,
+    selected_note: Option<usize>,
+    piano_gesture: Option<PianoGesture>,
+    mouse_preview_pitch: Option<u8>,
+    panel_geometries: HashMap<WorkspaceTab, (egui::Pos2, Vec2)>,
     browser_filter: String,
     browser_history: BrowserHistory,
     piano_octave: u8,
     active_keyboard_notes: HashMap<egui::Key, u8>,
-    note_resize_origin: Option<(usize, u32)>,
     rotary_drag_origin: Option<(egui::Id, f32)>,
     show_shortcuts: bool,
 }
@@ -307,7 +377,11 @@ impl Default for HjuBeatApp {
             browser_history: load_browser_history(),
             piano_octave: 4,
             active_keyboard_notes: HashMap::new(),
-            note_resize_origin: None,
+            piano_snap_steps: 1,
+            selected_note: None,
+            piano_gesture: None,
+            mouse_preview_pitch: None,
+            panel_geometries: default_panel_geometries(),
             rotary_drag_origin: None,
             show_shortcuts: false,
         }
@@ -449,12 +523,41 @@ impl HjuBeatApp {
         }
     }
 
+    fn remember_panel_geometries(&mut self) {
+        for tab in [
+            WorkspaceTab::Browser,
+            WorkspaceTab::ChannelRack,
+            WorkspaceTab::PianoRoll,
+            WorkspaceTab::Mixer,
+        ] {
+            let Some((surface, _, _)) = self.dock_state.find_tab(&tab) else {
+                continue;
+            };
+            if surface.is_main() {
+                continue;
+            }
+            let rect = self
+                .dock_state
+                .get_window_state(surface)
+                .map(|window| window.rect());
+            if let Some(rect) = rect.filter(|rect| rect.width() > 50.0 && rect.height() > 50.0) {
+                self.panel_geometries.insert(tab, (rect.min, rect.size()));
+            }
+        }
+    }
+
     fn toggle_tab(&mut self, tab: WorkspaceTab) {
+        self.remember_panel_geometries();
         if let Some(location) = self.dock_state.find_tab(&tab) {
             self.dock_state.remove_tab(location);
             self.focus_first_visible_tab();
         } else {
-            self.dock_state.push_to_first_leaf(tab);
+            let geometry = self
+                .panel_geometries
+                .get(&tab)
+                .copied()
+                .unwrap_or_else(|| floating_window_geometry(tab));
+            add_floating_tab_at(&mut self.dock_state, tab, geometry);
             self.focus_tab(tab);
         }
     }
@@ -509,6 +612,7 @@ impl HjuBeatApp {
             engine.preview_all_notes_off();
         }
         self.active_keyboard_notes.clear();
+        self.mouse_preview_pitch = None;
     }
 
     fn export_wav(&mut self) {
@@ -624,6 +728,11 @@ impl HjuBeatApp {
                     engine.preview_note_off(pitch);
                 }
             }
+            if let Some(pitch) = self.mouse_preview_pitch.take() {
+                if let Some(engine) = &mut self.engine {
+                    engine.preview_note_off(pitch);
+                }
+            }
             return;
         }
 
@@ -673,7 +782,8 @@ impl HjuBeatApp {
 
     fn reset_workspace_layout(&mut self) {
         self.dock_state = default_workspace();
-        self.project_status = Some("Default dock layout restored".into());
+        self.panel_geometries = default_panel_geometries();
+        self.project_status = Some("Floating workspace restored".into());
     }
 
     fn draw_channel_rack(&mut self, ui: &mut egui::Ui) {
@@ -896,24 +1006,59 @@ impl HjuBeatApp {
     }
 
     fn draw_piano_roll(&mut self, ui: &mut egui::Ui) {
+        const KEY_W: f32 = 56.0;
+        const STEP_W: f32 = 28.0;
+        const ROW_H: f32 = 21.0;
+        const HEADER_H: f32 = 30.0;
+        const VELOCITY_H: f32 = 78.0;
+        const LOW_PITCH: u8 = 36;
+        const HIGH_PITCH: u8 = 83;
+        const BAR_COUNT: usize = 4;
+        const STEPS: usize = BAR_COUNT * 16;
+        const SNAP_CHOICES: [(u32, &str); 4] = [(1, "1/16"), (2, "1/8"), (4, "1/4"), (8, "1/2")];
+
+        if self
+            .selected_note
+            .is_some_and(|index| index >= self.notes.len())
+        {
+            self.selected_note = None;
+        }
+        let grid_width = STEP_W * STEPS as f32;
+        let grid_height = HEADER_H + ROW_H * f32::from(HIGH_PITCH - LOW_PITCH + 1);
+
         ui.horizontal(|ui| {
             ui.heading("Piano Roll");
             ui.label(
                 RichText::new(format!(
-                    "PATTERN {:02} · 1 BAR · 1/16 GRID",
+                    "PATTERN {:02} · 4 BARS · NOTE WIDTH = DURATION",
                     self.selected_pattern + 1
                 ))
                 .small()
                 .color(TEXT_DIM),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.note_velocity, 1..=127)
-                        .text("Velocity")
-                        .show_value(true),
-                );
-                egui::ComboBox::from_id_salt("note-length")
-                    .selected_text(format!("{} step", self.note_length_steps))
+                let selected = self.selected_note;
+                let velocity_changed = if let Some(index) = selected {
+                    ui.add(
+                        egui::Slider::new(&mut self.notes[index].velocity, 1..=127)
+                            .text("Velocity"),
+                    )
+                    .changed()
+                } else {
+                    ui.add(
+                        egui::Slider::new(&mut self.note_velocity, 1..=127)
+                            .text("New note velocity"),
+                    )
+                    .changed()
+                };
+                if velocity_changed {
+                    if let Some(index) = selected {
+                        self.sync_piano_note(index);
+                    }
+                }
+
+                egui::ComboBox::from_id_salt("piano-note-length")
+                    .selected_text(format!("Length · {} step", self.note_length_steps))
                     .show_ui(ui, |ui| {
                         for (steps, label) in [
                             (1, "1/16"),
@@ -921,8 +1066,33 @@ impl HjuBeatApp {
                             (4, "1/4"),
                             (8, "1/2"),
                             (16, "1 bar"),
+                            (32, "2 bars"),
+                            (64, "4 bars"),
                         ] {
-                            ui.selectable_value(&mut self.note_length_steps, steps, label);
+                            ui.selectable_value(
+                                &mut self.note_length_steps,
+                                steps,
+                                format!("{label} · {steps} steps"),
+                            );
+                        }
+                    });
+
+                egui::ComboBox::from_id_salt("piano-snap")
+                    .selected_text(format!(
+                        "Snap · {}",
+                        SNAP_CHOICES
+                            .iter()
+                            .find(|(steps, _)| *steps == self.piano_snap_steps)
+                            .map(|(_, label)| *label)
+                            .unwrap_or("1/16")
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (steps, label) in SNAP_CHOICES {
+                            ui.selectable_value(
+                                &mut self.piano_snap_steps,
+                                steps,
+                                format!("{label} · snap"),
+                            );
                         }
                     });
             });
@@ -930,49 +1100,62 @@ impl HjuBeatApp {
         ui.separator();
         ui.label(
             RichText::new(format!(
-                "Keyboard: A W S E D F T G Y H U J K · octave {} · Z/X changes octave · drag note ends to resize",
-                self.piano_octave
+                "Vertical = pitch · horizontal = time · drag a note body to move it · drag its right edge to set duration · right-click to delete · keyboard A W S E D F T G Y H U J K plays while this panel is focused"
             ))
             .small()
             .color(TEXT_DIM),
         );
-        const KEY_W: f32 = 58.0;
-        const STEP_W: f32 = 46.0;
-        const ROW_H: f32 = 23.0;
-        const HEADER_H: f32 = 26.0;
-        const LOW_PITCH: u8 = 48;
-        const HIGH_PITCH: u8 = 83;
-        let grid_size = Vec2::new(
-            KEY_W + STEP_W * 16.0,
-            HEADER_H + ROW_H * f32::from(HIGH_PITCH - LOW_PITCH + 1),
-        );
+
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let (rect, _) = ui.allocate_exact_size(grid_size, egui::Sense::hover());
+                let canvas_height = grid_height + 10.0 + VELOCITY_H;
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(KEY_W + grid_width, canvas_height),
+                    egui::Sense::hover(),
+                );
                 let painter = ui.painter_at(rect);
+                let grid_left = rect.left() + KEY_W;
+                let grid_top = rect.top() + HEADER_H;
+                let grid_bottom = grid_top + ROW_H * f32::from(HIGH_PITCH - LOW_PITCH + 1);
+                let snap = self.piano_snap_steps.max(1) as i32;
+                let ticks_per_step = TICKS_PER_STEP as f64;
+                let pointer_down =
+                    ui.input(|input| input.pointer.button_down(egui::PointerButton::Primary));
+
                 painter.rect_filled(rect, 3.0, Color32::from_rgb(17, 19, 24));
                 painter.text(
                     egui::pos2(rect.left() + 7.0, rect.top() + HEADER_H * 0.5),
                     egui::Align2::LEFT_CENTER,
-                    "KEY",
-                    egui::FontId::proportional(11.0),
+                    "PIANO",
+                    egui::FontId::proportional(10.0),
                     TEXT_DIM,
                 );
-                for beat in 0..4 {
-                    let x = rect.left() + KEY_W + beat as f32 * STEP_W * 4.0;
+
+                for bar in 0..BAR_COUNT {
+                    let bar_x = grid_left + bar as f32 * STEP_W * 16.0;
                     painter.text(
-                        egui::pos2(x + 5.0, rect.top() + HEADER_H * 0.5),
+                        egui::pos2(bar_x + 5.0, rect.top() + 9.0),
                         egui::Align2::LEFT_CENTER,
-                        format!("BEAT {}", beat + 1),
-                        egui::FontId::proportional(11.0),
+                        format!("BAR {}", bar + 1),
+                        egui::FontId::proportional(10.0),
                         ACCENT,
                     );
+                    for beat in 0..4 {
+                        let beat_x = bar_x + beat as f32 * STEP_W * 4.0;
+                        painter.text(
+                            egui::pos2(beat_x + 4.0, rect.top() + 22.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{}", beat + 1),
+                            egui::FontId::proportional(9.0),
+                            TEXT_DIM,
+                        );
+                    }
                 }
 
                 for pitch in (LOW_PITCH..=HIGH_PITCH).rev() {
                     let row = usize::from(HIGH_PITCH - pitch);
-                    let y = rect.top() + HEADER_H + row as f32 * ROW_H;
+                    let y = grid_top + row as f32 * ROW_H;
                     let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
                     let key_rect = egui::Rect::from_min_size(
                         egui::pos2(rect.left(), y),
@@ -991,65 +1174,116 @@ impl HjuBeatApp {
                         key_rect.left_center() + Vec2::new(7.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         pitch_name(pitch),
-                        egui::FontId::proportional(11.0),
+                        egui::FontId::proportional(10.0),
                         if black {
                             Color32::WHITE
                         } else {
                             Color32::from_rgb(25, 28, 34)
                         },
                     );
+                    let key_response = ui.interact(
+                        key_rect,
+                        ui.make_persistent_id(("piano-preview-key", pitch)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if pointer_down
+                        && key_response.hovered()
+                        && self.mouse_preview_pitch != Some(pitch)
+                    {
+                        if let Some(previous_pitch) = self.mouse_preview_pitch {
+                            if let Some(engine) = &mut self.engine {
+                                engine.preview_note_off(previous_pitch);
+                            }
+                        }
+                        if let Some(engine) = &mut self.engine {
+                            engine.preview_note_on(pitch, 96);
+                        }
+                        self.mouse_preview_pitch = Some(pitch);
+                    }
+
                     let row_color = if black {
                         Color32::from_rgb(24, 27, 33)
                     } else {
                         Color32::from_rgb(31, 34, 41)
                     };
                     let row_rect = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + KEY_W, y),
-                        Vec2::new(STEP_W * 16.0, ROW_H),
+                        egui::pos2(grid_left, y),
+                        Vec2::new(grid_width, ROW_H),
                     );
                     painter.rect_filled(row_rect, 0.0, row_color);
                     painter.line_segment(
-                        [
-                            egui::pos2(rect.left(), y + ROW_H),
-                            egui::pos2(rect.right(), y + ROW_H),
-                        ],
+                        [row_rect.left_bottom(), row_rect.right_bottom()],
                         Stroke::new(1.0_f32, GRID),
                     );
-                    for step in 0..16 {
+                }
+
+                if !pointer_down {
+                    if let Some(pitch) = self.mouse_preview_pitch.take() {
+                        if let Some(engine) = &mut self.engine {
+                            engine.preview_note_off(pitch);
+                        }
+                    }
+                }
+
+                for step in 0..=STEPS {
+                    let x = grid_left + step as f32 * STEP_W;
+                    let (width, color) = if step % 16 == 0 {
+                        (1.5, Color32::from_rgb(88, 104, 119))
+                    } else if step % 4 == 0 {
+                        (1.0_f32, Color32::from_rgb(66, 75, 87))
+                    } else {
+                        (1.0_f32, GRID)
+                    };
+                    painter.line_segment(
+                        [egui::pos2(x, grid_top), egui::pos2(x, grid_bottom)],
+                        Stroke::new(width, color),
+                    );
+                }
+
+                for pitch in (LOW_PITCH..=HIGH_PITCH).rev() {
+                    let row = usize::from(HIGH_PITCH - pitch);
+                    let y = grid_top + row as f32 * ROW_H;
+                    for step in 0..STEPS {
+                        let tick = (step as f64 * ticks_per_step) as u64;
+                        let occupied = self.notes.iter().any(|note| {
+                            note.pitch == pitch
+                                && note.start_tick <= tick
+                                && tick < note.start_tick.saturating_add(note.duration as u64)
+                        });
+                        if occupied {
+                            continue;
+                        }
                         let cell_rect = egui::Rect::from_min_size(
-                            egui::pos2(rect.left() + KEY_W + step as f32 * STEP_W, y),
+                            egui::pos2(grid_left + step as f32 * STEP_W, y),
                             Vec2::new(STEP_W, ROW_H),
                         );
-                        if step % 4 == 0 {
-                            painter.line_segment(
-                                [cell_rect.left_top(), cell_rect.left_bottom()],
-                                Stroke::new(1.3_f32, Color32::from_rgb(76, 88, 101)),
-                            );
-                        } else {
-                            painter.line_segment(
-                                [cell_rect.left_top(), cell_rect.left_bottom()],
-                                Stroke::new(1.0_f32, GRID),
-                            );
-                        }
-                        let tick = step as u64 * TICKS_PER_STEP;
-                        let occupied = self.notes.iter().any(|note| {
-                            let end = note.start_tick.saturating_add(note.duration as u64);
-                            note.pitch == pitch && note.start_tick <= tick && tick < end
-                        });
-                        if !occupied {
-                            let response = ui.interact(
-                                cell_rect.shrink(1.0),
-                                ui.make_persistent_id(("piano-empty-cell", pitch, step)),
-                                egui::Sense::click(),
-                            );
-                            if response.clicked() && self.notes.len() < 128 {
+                        let response = ui.interact(
+                            cell_rect,
+                            ui.make_persistent_id(("piano-empty-cell", pitch, step)),
+                            egui::Sense::click(),
+                        );
+                        if response.clicked() && self.notes.len() < 128 {
+                            let snapped_step =
+                                ((step as i32 + snap / 2) / snap * snap).clamp(0, STEPS as i32 - 1);
+                            let start_tick = snapped_step as u64 * TICKS_PER_STEP;
+                            let already_occupied = self.notes.iter().any(|note| {
+                                note.pitch == pitch
+                                    && note.start_tick
+                                        <= start_tick.saturating_add(TICKS_PER_STEP - 1)
+                                    && start_tick
+                                        < note.start_tick.saturating_add(note.duration as u64)
+                            });
+                            if !already_occupied {
+                                let remaining_steps = STEPS as u32 - snapped_step as u32;
+                                let duration_steps =
+                                    self.note_length_steps.max(1).min(remaining_steps);
                                 self.notes.push(Note {
                                     pitch,
                                     velocity: self.note_velocity,
-                                    start_tick: tick,
-                                    duration: TICKS_PER_STEP as u32
-                                        * self.note_length_steps.min(16 - step as u32),
+                                    start_tick,
+                                    duration: duration_steps * TICKS_PER_STEP as u32,
                                 });
+                                self.selected_note = Some(self.notes.len() - 1);
                                 self.sync_piano_notes();
                             }
                         }
@@ -1059,87 +1293,216 @@ impl HjuBeatApp {
                 for index in 0..self.notes.len() {
                     let note = self.notes[index];
                     if !(LOW_PITCH..=HIGH_PITCH).contains(&note.pitch)
-                        || note.start_tick >= TICKS_PER_BAR
+                        || note.start_tick >= (STEPS as u64 * TICKS_PER_STEP)
                     {
                         continue;
                     }
-                    let start_step = (note.start_tick / TICKS_PER_STEP) as usize;
-                    let visible_steps = (note.duration as f32 / TICKS_PER_STEP as f32)
-                        .ceil()
-                        .max(1.0)
-                        .min((16 - start_step) as f32);
-                    let width = (visible_steps * STEP_W - 3.0).max(12.0);
-                    let row = usize::from(HIGH_PITCH - note.pitch);
-                    let x = rect.left() + KEY_W + start_step as f32 * STEP_W + 1.0;
-                    let y = rect.top() + HEADER_H + row as f32 * ROW_H + 2.0;
+                    let start_step = note.start_tick as f32 / TICKS_PER_STEP as f32;
+                    let duration_steps = (note.duration as f32 / TICKS_PER_STEP as f32).max(0.125);
+                    let visible_steps = duration_steps.min(STEPS as f32 - start_step);
+                    let x = grid_left + start_step * STEP_W + 1.0;
+                    let y = grid_top + f32::from(HIGH_PITCH - note.pitch) * ROW_H + 2.0;
+                    let width = (visible_steps * STEP_W - 2.0).max(5.0);
                     let note_rect =
                         egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, ROW_H - 4.0));
-                    painter.rect_filled(note_rect, 3.0, Color32::from_rgb(94, 197, 147));
+                    let selected = self.selected_note == Some(index);
+                    let fill = if selected {
+                        Color32::from_rgb(123, 222, 170)
+                    } else {
+                        Color32::from_rgb(83, 177, 132)
+                    };
+                    painter.rect_filled(note_rect, 3.0, fill);
                     painter.rect_stroke(
                         note_rect,
                         3.0,
-                        Stroke::new(1.0_f32, Color32::from_rgb(172, 241, 203)),
+                        Stroke::new(
+                            if selected { 1.5_f32 } else { 1.0_f32 },
+                            if selected {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgb(172, 241, 203)
+                            },
+                        ),
                     );
-                    painter.text(
-                        note_rect.left_center() + Vec2::new(5.0, 0.0),
-                        egui::Align2::LEFT_CENTER,
-                        pitch_name(note.pitch),
-                        egui::FontId::proportional(10.0),
-                        Color32::from_rgb(19, 32, 26),
+                    if width > 24.0 {
+                        painter.text(
+                            note_rect.left_center() + Vec2::new(5.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{} · v{}", pitch_name(note.pitch), note.velocity),
+                            egui::FontId::proportional(9.0),
+                            Color32::from_rgb(19, 32, 26),
+                        );
+                    }
+                    let handle_width = width.min(9.0).max(5.0);
+                    let handle = egui::Rect::from_min_max(
+                        egui::pos2(note_rect.right() - handle_width, note_rect.top() + 2.0),
+                        egui::pos2(note_rect.right() - 1.0, note_rect.bottom() - 2.0),
                     );
+                    painter.rect_filled(handle, 2.0, Color32::from_rgb(43, 114, 81));
 
-                    let body = ui.interact(
+                    let response = ui.interact(
                         note_rect,
                         ui.make_persistent_id(("piano-note", index)),
-                        egui::Sense::click(),
+                        egui::Sense::click_and_drag(),
                     );
-                    if body.clicked() {
+                    if response.secondary_clicked() {
                         self.notes.remove(index);
-                        self.note_resize_origin = None;
+                        self.selected_note = None;
+                        self.piano_gesture = None;
                         self.sync_piano_notes();
                         break;
                     }
-                    let handle = egui::Rect::from_min_max(
-                        egui::pos2(note_rect.right() - 8.0, note_rect.top()),
-                        note_rect.right_bottom(),
-                    );
-                    painter.rect_filled(handle, 2.0, Color32::from_rgb(43, 114, 81));
-                    let resize = ui.interact(
-                        handle,
-                        ui.make_persistent_id(("piano-note-resize", index)),
-                        egui::Sense::drag(),
-                    );
-                    if resize.drag_started() {
-                        self.note_resize_origin = Some((index, note.duration));
+                    if response.clicked() {
+                        self.selected_note = Some(index);
+                        let steps = (note.duration as f32 / TICKS_PER_STEP as f32)
+                            .round()
+                            .max(1.0) as u32;
+                        self.note_length_steps = steps;
                     }
-                    if let Some((drag_index, original_duration)) = self.note_resize_origin {
-                        if drag_index == index && resize.dragged() {
-                            let delta_steps = (resize.drag_delta().x / STEP_W).round() as i32;
-                            let max_steps = 16_i32 - start_step as i32;
-                            let original_steps =
-                                (original_duration as f32 / TICKS_PER_STEP as f32).round() as i32;
-                            let next_steps = (original_steps + delta_steps).clamp(1, max_steps);
-                            self.notes[index].duration =
-                                (next_steps as u32) * TICKS_PER_STEP as u32;
+                    if response.drag_started() {
+                        let pointer = response
+                            .interact_pointer_pos()
+                            .unwrap_or(note_rect.right_center());
+                        let resize_edge = pointer.x >= note_rect.right() - 10.0;
+                        let drag_delta = response.drag_delta();
+                        self.piano_gesture = Some(PianoGesture {
+                            note_index: index,
+                            mode: if resize_edge {
+                                PianoGestureMode::Resize
+                            } else {
+                                PianoGestureMode::Move
+                            },
+                            pointer_origin: pointer - drag_delta,
+                            start_tick: note.start_tick,
+                            start_pitch: note.pitch,
+                            start_duration: note.duration,
+                        });
+                        self.selected_note = Some(index);
+                    }
+                    if let Some(gesture) = self.piano_gesture {
+                        if gesture.note_index == index && response.dragged() {
+                            let pointer = response
+                                .interact_pointer_pos()
+                                .unwrap_or(gesture.pointer_origin);
+                            let delta = pointer - gesture.pointer_origin;
+                            let snapped_delta =
+                                ((delta.x / STEP_W / snap as f32).round() as i32) * snap;
+                            match gesture.mode {
+                                PianoGestureMode::Move => {
+                                    let duration_steps = (gesture.start_duration as f32
+                                        / TICKS_PER_STEP as f32)
+                                        .ceil()
+                                        .max(1.0)
+                                        as i32;
+                                    let start_step =
+                                        (gesture.start_tick as f32 / TICKS_PER_STEP as f32).round()
+                                            as i32;
+                                    let max_start = (STEPS as i32 - duration_steps).max(0);
+                                    let next_step =
+                                        (start_step + snapped_delta).clamp(0, max_start);
+                                    let pitch_delta = (-delta.y / ROW_H).round() as i16;
+                                    self.notes[index].start_tick =
+                                        next_step as u64 * TICKS_PER_STEP;
+                                    self.notes[index].pitch = (i16::from(gesture.start_pitch)
+                                        + pitch_delta)
+                                        .clamp(i16::from(LOW_PITCH), i16::from(HIGH_PITCH))
+                                        as u8;
+                                }
+                                PianoGestureMode::Resize => {
+                                    let start_step =
+                                        (gesture.start_tick as f32 / TICKS_PER_STEP as f32).round()
+                                            as i32;
+                                    let original_steps = (gesture.start_duration as f32
+                                        / TICKS_PER_STEP as f32)
+                                        .round()
+                                        .max(1.0)
+                                        as i32;
+                                    let max_steps = (STEPS as i32 - start_step).max(1);
+                                    let minimum = snap.min(max_steps);
+                                    let next_steps =
+                                        (original_steps + snapped_delta).clamp(minimum, max_steps);
+                                    self.notes[index].duration =
+                                        next_steps as u32 * TICKS_PER_STEP as u32;
+                                }
+                            }
                             self.sync_piano_note(index);
                         }
                     }
-                    if resize.drag_stopped() {
-                        self.note_resize_origin = None;
+                    if response.drag_stopped() {
+                        self.piano_gesture = None;
+                    }
+                }
+
+                let velocity_top = grid_bottom + 10.0;
+                let velocity_rect = egui::Rect::from_min_size(
+                    egui::pos2(grid_left, velocity_top),
+                    Vec2::new(grid_width, VELOCITY_H),
+                );
+                painter.rect_filled(velocity_rect, 2.0, Color32::from_rgb(22, 25, 31));
+                painter.text(
+                    velocity_rect.left_top() + Vec2::new(6.0, 6.0),
+                    egui::Align2::LEFT_TOP,
+                    "VELOCITY",
+                    egui::FontId::proportional(9.0),
+                    TEXT_DIM,
+                );
+                let velocity_bottom = velocity_rect.bottom() - 5.0;
+                for index in 0..self.notes.len() {
+                    let note = self.notes[index];
+                    if note.start_tick >= (STEPS as u64 * TICKS_PER_STEP) {
+                        continue;
+                    }
+                    let start_step = note.start_tick as f32 / TICKS_PER_STEP as f32;
+                    let x = grid_left + start_step * STEP_W + 3.0;
+                    let top = velocity_rect.top() + 19.0;
+                    let usable_height = (velocity_bottom - top).max(1.0);
+                    let bar_height = usable_height * f32::from(note.velocity) / 127.0;
+                    let bar_rect = egui::Rect::from_min_max(
+                        egui::pos2(x, velocity_bottom - bar_height),
+                        egui::pos2(x + STEP_W - 6.0, velocity_bottom),
+                    );
+                    let selected = self.selected_note == Some(index);
+                    painter.rect_filled(
+                        bar_rect,
+                        2.0,
+                        if selected {
+                            Color32::from_rgb(129, 187, 242)
+                        } else {
+                            Color32::from_rgb(75, 121, 168)
+                        },
+                    );
+                    let response = ui.interact(
+                        bar_rect.expand2(Vec2::new(3.0, 1.0)),
+                        ui.make_persistent_id(("piano-velocity", index)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if response.clicked() {
+                        self.selected_note = Some(index);
+                    }
+                    if pointer_down && response.hovered() {
+                        self.selected_note = Some(index);
+                        if let Some(pointer) = response.interact_pointer_pos() {
+                            let velocity = ((velocity_bottom - pointer.y) / usable_height * 127.0)
+                                .round()
+                                .clamp(1.0, 127.0) as u8;
+                            if self.notes[index].velocity != velocity {
+                                self.notes[index].velocity = velocity;
+                                self.sync_piano_note(index);
+                            }
+                        }
                     }
                 }
             });
         ui.add_space(5.0);
         ui.label(
             RichText::new(format!(
-                "{} notes · click empty grid to add, note body to remove, drag its right edge to resize",
+                "{} notes · note rectangles are MIDI events: their width is how long the instrument sustains the pitch",
                 self.notes.len()
             ))
             .small()
             .color(TEXT_DIM),
         );
     }
-
     fn draw_mixer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Mixer");
@@ -1556,6 +1919,7 @@ fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 impl eframe::App for HjuBeatApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         set_theme(ctx);
+        self.remember_panel_geometries();
         self.process_keyboard(ctx);
         if self.logo_texture.is_none() {
             const LOGO_BYTES: &[u8] = include_bytes!("../assets/brand/hju-beat-mark.jpg");
@@ -1739,7 +2103,7 @@ impl eframe::App for HjuBeatApp {
                             .color(ACCENT),
                     );
                     ui.label(
-                        RichText::new("Drag panel tabs to dock, stack or resize")
+                        RichText::new("Move and overlap floating panels · drag tabs to dock")
                             .small()
                             .color(TEXT_DIM),
                     );
@@ -1775,6 +2139,16 @@ impl eframe::App for HjuBeatApp {
                         ("F7", "Show or close Piano Roll"),
                         ("F8", "Show or close Browser"),
                         ("F9", "Show or close Mixer"),
+                        (
+                            "Piano Roll",
+                            "Drag note body to move; right edge changes duration",
+                        ),
+                        ("Right-click note", "Delete the note"),
+                        ("Snap", "Align note starts and lengths to the selected grid"),
+                        (
+                            "Floating panels",
+                            "Drag panels to move, overlap or dock them",
+                        ),
                         (
                             "A W S E D F T G Y H U J K",
                             "Play notes when Piano Roll is focused",
@@ -1842,8 +2216,11 @@ mod tests {
         ];
         assert!(tabs.iter().all(|tab| dock.find_tab(tab).is_some()));
         let serialized = workspace_layout_bytes(&dock).unwrap();
-        let restored: DockState<WorkspaceTab> = serde_json::from_slice(&serialized).unwrap();
+        let restored: SavedWorkspace = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(restored.version, WORKSPACE_LAYOUT_VERSION);
+        let restored = restored.dock_state;
         assert!(tabs.iter().all(|tab| restored.find_tab(tab).is_some()));
-        assert_eq!(restored.main_surface().num_tabs(), 5);
+        assert_eq!(restored.main_surface().num_tabs(), 1);
+        assert_eq!(restored.surfaces_count(), 5);
     }
 }
