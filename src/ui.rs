@@ -2,10 +2,11 @@ use crate::{
     engine::AudioEngine,
     mixer::Mixer,
     plugin_host,
-    sequencer::{Channel, MasterClock, Note},
+    sequencer::{Channel, MasterClock, Note, StepPattern},
 };
 pub struct HjuBeatApp {
     channels: Vec<Channel>,
+    patterns: Vec<Vec<StepPattern>>,
     mixer: Mixer,
     clock: MasterClock,
     playing: bool,
@@ -14,6 +15,7 @@ pub struct HjuBeatApp {
     plugins: Vec<plugin_host::PluginDescriptor>,
     notes: Vec<Note>,
     selected_pattern: usize,
+    export_status: Option<String>,
 }
 impl Default for HjuBeatApp {
     fn default() -> Self {
@@ -25,6 +27,15 @@ impl Default for HjuBeatApp {
             hat.pattern.steps[i] = true;
         }
         let channels = vec![kick, hat];
+        let patterns = vec![
+            channels
+                .iter()
+                .map(|channel| channel.pattern.clone())
+                .collect(),
+            vec![StepPattern::default(); channels.len()],
+            vec![StepPattern::default(); channels.len()],
+            vec![StepPattern::default(); channels.len()],
+        ];
         let (engine, audio_error) = match AudioEngine::new(channels.clone(), MasterClock::default())
         {
             Ok(engine) => (Some(engine), None),
@@ -32,6 +43,7 @@ impl Default for HjuBeatApp {
         };
         Self {
             channels,
+            patterns,
             mixer: Mixer::default(),
             clock: MasterClock::default(),
             playing: false,
@@ -40,6 +52,7 @@ impl Default for HjuBeatApp {
             plugins: plugin_host::scan_system_paths(),
             notes: Vec::new(),
             selected_pattern: 0,
+            export_status: None,
         }
     }
 }
@@ -63,6 +76,7 @@ impl eframe::App for HjuBeatApp {
                         engine.set_bpm(self.clock.bpm as f32);
                     }
                 }
+                let previous_pattern = self.selected_pattern;
                 egui::ComboBox::from_label("Pattern")
                     .selected_text(format!("Pattern {}", self.selected_pattern + 1))
                     .show_ui(ui, |ui| {
@@ -74,6 +88,17 @@ impl eframe::App for HjuBeatApp {
                             );
                         }
                     });
+                if previous_pattern != self.selected_pattern {
+                    for (channel_index, channel) in self.channels.iter_mut().enumerate() {
+                        channel.pattern =
+                            self.patterns[self.selected_pattern][channel_index].clone();
+                        if let Some(engine) = &mut self.engine {
+                            for step in 0..16 {
+                                engine.set_step(channel_index, step, channel.pattern.is_on(step));
+                            }
+                        }
+                    }
+                }
                 ui.label("Hjú Beat • Audio workstation");
             });
         });
@@ -91,10 +116,11 @@ impl eframe::App for HjuBeatApp {
                     ui.label(format!("{}", i + 1));
                 }
                 ui.end_row();
-                for (channel_index, channel) in self.channels.iter_mut().enumerate() {
-                    ui.label(&channel.name);
+                for channel_index in 0..self.channels.len() {
+                    ui.label(&self.channels[channel_index].name);
+                    let pattern = &mut self.patterns[self.selected_pattern][channel_index];
                     for step in 0..16 {
-                        let on = channel.pattern.is_on(step);
+                        let on = pattern.is_on(step);
                         if ui
                             .add_sized(
                                 [24.0, 24.0],
@@ -106,9 +132,10 @@ impl eframe::App for HjuBeatApp {
                             )
                             .clicked()
                         {
-                            channel.pattern.toggle(step);
+                            pattern.toggle(step);
+                            self.channels[channel_index].pattern = pattern.clone();
                             if let Some(engine) = &mut self.engine {
-                                engine.set_step(channel_index, step, channel.pattern.is_on(step));
+                                engine.set_step(channel_index, step, pattern.is_on(step));
                             }
                         }
                     }
@@ -155,6 +182,29 @@ impl eframe::App for HjuBeatApp {
                 }
                 cols[1].separator();
                 cols[1].label("MIDI notes (pitch / velocity / ticks)");
+                if cols[1].button("Export pattern to WAV").clicked() {
+                    let path = std::env::current_dir()
+                        .unwrap_or_default()
+                        .join("hju-beat-export.wav");
+                    let mut render_channels = self.channels.clone();
+                    for (index, channel) in render_channels.iter_mut().enumerate() {
+                        channel.pattern = self.patterns[self.selected_pattern][index].clone();
+                    }
+                    self.export_status = Some(
+                        match crate::export::render_pattern_wav(
+                            &path,
+                            &render_channels,
+                            &self.mixer,
+                            self.clock.bpm,
+                        ) {
+                            Ok(frames) => format!("Wrote {frames} frames: {}", path.display()),
+                            Err(error) => format!("WAV export failed: {error}"),
+                        },
+                    );
+                }
+                if let Some(status) = &self.export_status {
+                    cols[1].label(status);
+                }
                 if cols[1].button("＋ Add C4 note").clicked() {
                     self.notes.push(Note {
                         pitch: 60,

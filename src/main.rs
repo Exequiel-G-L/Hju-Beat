@@ -1,4 +1,5 @@
 mod engine;
+mod export;
 mod mixer;
 mod plugin_host;
 mod sequencer;

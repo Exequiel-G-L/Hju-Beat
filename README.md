@@ -10,7 +10,7 @@ cargo run
 
 Incluye una ventana eframe con Channel Rack de 16 pasos, transporte/BPM, inserts de mixer, piano roll mínimo y descubrimiento de plugins. El callback CPAL sintetiza tonos de prueba según pasos activos. `midir`, `fundsp` y `hound` dejan preparadas las dependencias para MIDI, DSP y WAV.
 
-Los cambios de pasos y los faders de inserts/master se envían al motor por un ring buffer acotado. Las comprobaciones básicas de secuenciación y paneo se ejecutan con `cargo test --workspace`; la compilación se comprueba con `cargo check --workspace`.
+Los cambios de pasos y los faders de inserts/master se envían al motor por un ring buffer acotado. Hay cuatro patrones editables y el patrón seleccionado se puede exportar como WAV estéreo PCM16 a 48 kHz con `Export pattern to WAV`; se escribe `hju-beat-export.wav` en el directorio actual. Las comprobaciones básicas de secuenciación, paneo y exportación se ejecutan con `cargo test --workspace`; la compilación se comprueba con `cargo check --workspace`.
 
 ## Estructura
 
