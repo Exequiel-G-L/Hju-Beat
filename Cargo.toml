@@ -14,6 +14,7 @@ hound = "3.5"
 libloading = "0.8"
 midir = "0.10"
 ringbuf = "0.4"
+serde_json = "=1.0.157"
 thiserror = "2"
 
 [profile.release]

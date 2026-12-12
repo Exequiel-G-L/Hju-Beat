@@ -12,6 +12,8 @@ Incluye una ventana eframe con Channel Rack de 16 pasos, transporte/BPM, inserts
 
 Los cambios de pasos y los faders de inserts/master se envían al motor por un ring buffer acotado. Hay cuatro patrones editables y el patrón seleccionado se puede exportar como WAV estéreo PCM16 a 48 kHz con `Export pattern to WAV`; se escribe `hju-beat-export.wav` en el directorio actual. Las comprobaciones básicas de secuenciación, paneo y exportación se ejecutan con `cargo test --workspace`; la compilación se comprueba con `cargo check --workspace`.
 
+Las sesiones se guardan y abren como JSON versionado con BPM, canales, cuatro patrones, notas del piano roll y estado del mixer. El campo `Project file` acepta una ruta relativa o absoluta y el botón `Load` rechaza archivos de versiones o tamaños incompatibles sin aplicar datos inválidos al motor.
+
 ## Estructura
 
 - `src/engine.rs`: salida CPAL, estado de render propio y comandos por ring buffer acotado.

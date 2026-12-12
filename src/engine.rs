@@ -5,13 +5,8 @@ use cpal::{
     SampleFormat, Stream,
 };
 use ringbuf::{traits::*, HeapProd, HeapRb};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 pub struct AudioEngine {
     stream: Option<Stream>,
-    pub playing: Arc<AtomicBool>,
     pub commands: HeapProd<EngineCommand>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -39,17 +34,16 @@ impl AudioEngine {
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         clock.sample_rate = config.sample_rate().0 as f64;
         let channel_count = config.channels() as usize;
-        let playing = Arc::new(AtomicBool::new(false));
-        let state_playing = Arc::clone(&playing);
         let (producer, mut consumer) = HeapRb::<EngineCommand>::new(64).split();
         let mut track_gains = vec![0.8_f32; channels.len()];
         let mut track_pans = vec![0.0_f32; channels.len()];
         let mut master_gain = 1.0_f32;
+        let mut playing = false;
         let mut tick_fraction = 0.0_f64;
         let callback = move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
             while let Some(command) = consumer.try_pop() {
                 match command {
-                    EngineCommand::Play(v) => state_playing.store(v, Ordering::Relaxed),
+                    EngineCommand::Play(v) => playing = v,
                     EngineCommand::SetBpm(v) => clock.bpm = (v as f64).clamp(30.0, 300.0),
                     EngineCommand::SetChannelMix { channel, gain, pan } => {
                         if let (Some(track_gain), Some(track_pan)) =
@@ -75,7 +69,7 @@ impl AudioEngine {
             }
             for frame in data.chunks_mut(channel_count.max(1)) {
                 let (mut left, mut right) = (0.0_f32, 0.0_f32);
-                if state_playing.load(Ordering::Relaxed) {
+                if playing {
                     let step =
                         ((tick_fraction as u64 / (crate::sequencer::PPQ as u64 / 4)) % 16) as usize;
                     for (index, ch) in channels.iter_mut().enumerate() {
@@ -116,7 +110,6 @@ impl AudioEngine {
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
             stream: Some(stream),
-            playing,
             commands: producer,
         })
     }

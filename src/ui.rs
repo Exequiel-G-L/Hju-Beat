@@ -2,8 +2,10 @@ use crate::{
     engine::AudioEngine,
     mixer::Mixer,
     plugin_host,
+    project::ProjectDocument,
     sequencer::{Channel, MasterClock, Note, StepPattern},
 };
+use std::path::Path;
 pub struct HjuBeatApp {
     channels: Vec<Channel>,
     patterns: Vec<Vec<StepPattern>>,
@@ -16,6 +18,8 @@ pub struct HjuBeatApp {
     notes: Vec<Note>,
     selected_pattern: usize,
     export_status: Option<String>,
+    project_path: String,
+    project_status: Option<String>,
 }
 impl Default for HjuBeatApp {
     fn default() -> Self {
@@ -53,9 +57,43 @@ impl Default for HjuBeatApp {
             notes: Vec::new(),
             selected_pattern: 0,
             export_status: None,
+            project_path: "hju-beat-project.json".into(),
+            project_status: None,
         }
     }
 }
+
+impl HjuBeatApp {
+    fn project_document(&self) -> ProjectDocument {
+        ProjectDocument {
+            schema_version: crate::project::PROJECT_SCHEMA_VERSION,
+            bpm: self.clock.bpm,
+            channels: self.channels.clone(),
+            patterns: self.patterns.clone(),
+            mixer: self.mixer.clone(),
+            notes: self.notes.clone(),
+            selected_pattern: self.selected_pattern,
+        }
+    }
+
+    fn sync_engine(&mut self) {
+        self.playing = false;
+        if let Some(engine) = &mut self.engine {
+            engine.set_playing(false);
+            engine.set_bpm(self.clock.bpm as f32);
+            engine.set_master_gain(self.mixer.master.gain);
+            for (index, track) in self.mixer.tracks.iter().enumerate() {
+                engine.set_channel_mix(index, track.gain, track.pan);
+            }
+            for (channel_index, channel) in self.channels.iter().enumerate() {
+                for step in 0..16 {
+                    engine.set_step(channel_index, step, channel.pattern.is_on(step));
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for HjuBeatApp {
     fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
         use eframe::egui;
@@ -108,6 +146,48 @@ impl eframe::App for HjuBeatApp {
                     egui::Color32::YELLOW,
                     format!("Audio engine unavailable: {error}"),
                 );
+            }
+            ui.horizontal(|ui| {
+                ui.label("Project file");
+                ui.add(egui::TextEdit::singleline(&mut self.project_path).desired_width(250.0));
+                if ui.button("Save").clicked() {
+                    self.project_status = Some(
+                        match self
+                            .project_document()
+                            .save(Path::new(&self.project_path), self.channels.len())
+                        {
+                            Ok(()) => format!("Saved {}", self.project_path),
+                            Err(error) => format!("Save failed: {error}"),
+                        },
+                    );
+                }
+                if ui.button("Load").clicked() {
+                    self.project_status = Some(
+                        match ProjectDocument::load(
+                            Path::new(&self.project_path),
+                            self.channels.len(),
+                        ) {
+                            Ok(project) => {
+                                self.channels = project.channels;
+                                self.patterns = project.patterns;
+                                self.mixer = project.mixer;
+                                self.clock.bpm = project.bpm;
+                                self.notes = project.notes;
+                                self.selected_pattern = project.selected_pattern;
+                                for (index, channel) in self.channels.iter_mut().enumerate() {
+                                    channel.pattern =
+                                        self.patterns[self.selected_pattern][index].clone();
+                                }
+                                self.sync_engine();
+                                format!("Loaded {}", self.project_path)
+                            }
+                            Err(error) => format!("Load failed: {error}"),
+                        },
+                    );
+                }
+            });
+            if let Some(status) = &self.project_status {
+                ui.label(status);
             }
             ui.heading("Channel Rack");
             egui::Grid::new("steps").striped(true).show(ui, |ui| {
