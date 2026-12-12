@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 24252)
-Total output lines: 2330
+Warning: truncated output (original token count: 24791)
+Total output lines: 2385
 
 use crate::{
     engine::AudioEngine,
@@ -235,6 +235,8 @@ pub struct HjuBeatApp {
     midi_status: String,
     audio_error: Option<String>,
     plugins: Vec<plugin_host::PluginDescriptor>,
+    plugin_scan_rx: Option<std::sync::mpsc::Receiver<Vec<plugin_host::PluginDescriptor>>>,
+    plugin_scan_status: Option<String>,
     notes: Vec<Note>,
     clips: Vec<Clip>,
     selected_pattern: usize,
@@ -385,6 +387,8 @@ impl Default for HjuBeatApp {
             midi_status,
             audio_error,
             plugins: plugin_host::scan_system_paths(),
+            plugin_scan_rx: None,
+            plugin_scan_status: None,
             notes: Vec::new(),
             clips: Vec::new(),
             selected_pattern: 0,
@@ -414,6 +418,40 @@ impl Default for HjuBeatApp {
 }
 
 impl HjuBeatApp {
+    fn begin_plugin_scan(&mut self) {
+        if self.plugin_scan_rx.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(plugin_host::scan_system_paths());
+        });
+        self.plugin_scan_rx = Some(receiver);
+        self.plugin_scan_status = Some("Buscando plugins en las carpetas del sistema…".into());
+    }
+
+    fn poll_plugin_scan(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.plugin_scan_rx else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(plugins) => {
+                let count = plugins.len();
+                self.plugins = plugins;
+                self.plugin_scan_rx = None;
+                self.plugin_scan_status = Some(format!("Búsqueda terminada · {count} plugins"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100))
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.plugin_scan_rx = None;
+                self.plugin_scan_status =
+                    Some("No se pudo completar la búsqueda de plugins".into());
+            }
+        }
+    }
+
     fn project_document(&self) -> ProjectDocument {
         ProjectDocument {
             schema_version: crate::project::PROJECT_SCHEMA_VERSION,
@@ -1130,54 +1168,7 @@ impl HjuBeatApp {
 
                 egui::ComboBox::from_id_salt("piano-snap")
                     .selected_text(format!(
-                        "Snap · {}",
-                        SNAP_CHOICES
-                            .iter()
-                            .find(|(steps, _)| *steps == self.piano_snap_steps)
-                            .map(|(_, label)| *label)
-                            .unwrap_or("1/16")
-                    ))
-                    .show_ui(ui, |ui| {
-                        for (steps, label) in SNAP_CHOICES {
-                            ui.selectable_value(
-                                &mut self.piano_snap_steps,
-                                steps,
-                                format!("{label} · snap"),
-                            );
-                        }
-                    });
-            });
-        });
-        ui.separator();
-        ui.label(
-            RichText::new(format!(
-                "Vertical = pitch · horizontal = time · drag a note body to move it · drag its right edge to set duration · right-click to delete · keyboard A W S E D F T G Y H U J K plays while this panel is focused"
-            ))
-            .small()
-            .color(TEXT_DIM),
-        );
-
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let canvas_height = grid_height + 10.0 + VELOCITY_H;
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(KEY_W + grid_width, canvas_height),
-                    egui::Sense::hover(),
-                );
-                let painter = ui.painter_at(rect);
-                let grid_l…2252 tokens truncated…               let y = grid_top + f32::from(HIGH_PITCH - note.pitch) * ROW_H + 2.0;
-                    let width = (visible_steps * STEP_W - 2.0).max(5.0);
-                    let note_rect =
-                        egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(width, ROW_H - 4.0));
-                    let selected = self.selected_note == Some(index);
-                    let fill = if selected {
-                        Color32::from_rgb(123, 222, 170)
-                    } else {
-                        Color32::from_rgb(83, 177, 132)
-                    };
-                    painter.rect_filled(note_rect, 3.0, fill);
-                    painter.rect_stroke(
+                        "Snap ·…2791 tokens truncated…         painter.rect_stroke(
                         note_rect,
                         3.0,
                         Stroke::new(
@@ -1511,7 +1502,23 @@ impl HjuBeatApp {
             });
         }
         ui.separator();
-        ui.label(RichText::new("BROWSER").small().strong().color(TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("EXPLORADOR").small().strong().color(TEXT_DIM));
+            if ui
+                .small_button(if self.plugin_scan_rx.is_some() {
+                    "Buscando…"
+                } else {
+                    "Reescanear plugins"
+                })
+                .on_hover_text("Busca instrumentos y efectos CLAP/VST en las rutas habituales")
+                .clicked()
+            {
+                self.begin_plugin_scan();
+            }
+        });
+        if let Some(status) = &self.plugin_scan_status {
+            ui.label(RichText::new(status).small().color(TEXT_DIM));
+        }
         ui.add(
             egui::TextEdit::singleline(&mut self.browser_filter)
                 .hint_text("Search sounds, plugins…")
@@ -1520,12 +1527,12 @@ impl HjuBeatApp {
         ui.add_space(5.0);
         browser_section(
             ui,
-            "PROJECT",
+            "PROYECTO",
             &["Patterns", "Playlist clips", "WAV exports"],
         );
         browser_section(
             ui,
-            "SOUNDS · CC0",
+            "SONIDOS · CC0",
             &[
                 "Kick · Sub 01",
                 "Closed Hat · Crisp 01",
@@ -1540,7 +1547,7 @@ impl HjuBeatApp {
         let mut recent_selection = None;
         egui::CollapsingHeader::new(
             RichText::new(format!(
-                "RECENTLY SELECTED · {}",
+                "USADOS RECIENTEMENTE · {}",
                 self.browser_history.recent_plugins.len()
             ))
             .small()
@@ -1551,7 +1558,7 @@ impl HjuBeatApp {
         .show(ui, |ui| {
             if self.browser_history.recent_plugins.is_empty() {
                 ui.label(
-                    RichText::new("No plugins selected yet")
+                    RichText::new("Aún no has elegido plugins")
                         .small()
                         .color(TEXT_DIM),
                 );
@@ -1573,7 +1580,7 @@ impl HjuBeatApp {
         let mut favorite_toggle = None;
         egui::CollapsingHeader::new(
             RichText::new(format!(
-                "FAVORITES · {}",
+                "FAVORITOS · {}",
                 self.browser_history.favorite_plugins.len()
             ))
             .small()
@@ -1593,7 +1600,7 @@ impl HjuBeatApp {
             }
             if self.browser_history.favorite_plugins.is_empty() {
                 ui.label(
-                    RichText::new("Star a scanned plugin below")
+                    RichText::new("Marca un plugin detectado con ☆")
                         .small()
                         .color(TEXT_DIM),
                 );
@@ -1601,7 +1608,7 @@ impl HjuBeatApp {
         });
 
         egui::CollapsingHeader::new(
-            RichText::new(format!("PLUGIN DATABASE · {}", self.plugins.len()))
+            RichText::new(format!("PLUGINS DETECTADOS · {}", self.plugins.len()))
                 .small()
                 .strong()
                 .color(Color32::from_rgb(186, 194, 206)),
@@ -1653,7 +1660,7 @@ impl HjuBeatApp {
             self.browser_history.recent_plugins.insert(0, path.clone());
             self.browser_history.recent_plugins.truncate(12);
             self.project_status = Some(format!(
-                "Selected {} · plugin processing is the next host stage",
+                "Detectado {} · falta integrar la carga y el procesamiento del plugin",
                 file_stem(&path)
             ));
         }
@@ -1787,6 +1794,7 @@ fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 impl eframe::App for HjuBeatApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         set_theme(ctx);
+        self.poll_plugin_scan(ctx);
         self.remember_panel_geometries();
         self.process_keyboard(ctx);
         if self.logo_texture.is_none() {
