@@ -1,0 +1,7 @@
+/target/
+/.idea/
+*.wav
+*.flac
+*.ogg
+*.hju
+*.log

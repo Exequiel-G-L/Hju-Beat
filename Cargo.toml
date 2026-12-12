@@ -1,0 +1,22 @@
+[package]
+name = "hju-beat"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "A lightweight modular DAW foundation for Hjú System"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+cpal = "0.15.3"
+eframe = { version = "0.29.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+fundsp = "0.18"
+hound = "3.5"
+libloading = "0.8"
+midir = "0.10"
+ringbuf = "0.4"
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

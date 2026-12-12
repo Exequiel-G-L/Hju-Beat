@@ -1,0 +1,91 @@
+//! Musical data model: step patterns, piano-roll notes and the master clock.
+pub const PPQ: u32 = 960;
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub pitch: u8,
+    pub velocity: u8,
+    pub start_tick: u64,
+    pub duration: u32,
+}
+#[derive(Clone, Debug)]
+pub struct StepPattern {
+    pub steps: Vec<bool>,
+    pub steps_per_bar: usize,
+}
+impl Default for StepPattern {
+    fn default() -> Self {
+        Self {
+            steps: vec![false; 16],
+            steps_per_bar: 16,
+        }
+    }
+}
+impl StepPattern {
+    pub fn is_on(&self, step: usize) -> bool {
+        self.steps.get(step).copied().unwrap_or(false)
+    }
+    pub fn toggle(&mut self, step: usize) {
+        if let Some(on) = self.steps.get_mut(step) {
+            *on = !*on;
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pub name: String,
+    pub pattern: StepPattern,
+    pub gain: f32,
+    pub phase: f32,
+    pub frequency: f32,
+}
+impl Channel {
+    pub fn kick() -> Self {
+        Self {
+            name: "Kick".into(),
+            pattern: StepPattern::default(),
+            gain: 0.65,
+            phase: 0.0,
+            frequency: 55.0,
+        }
+    }
+    pub fn hat() -> Self {
+        Self {
+            name: "Hat".into(),
+            pattern: StepPattern::default(),
+            gain: 0.15,
+            phase: 0.0,
+            frequency: 440.0,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct MasterClock {
+    pub bpm: f64,
+    pub tick: u64,
+    pub playing: bool,
+    pub sample_rate: f64,
+}
+impl Default for MasterClock {
+    fn default() -> Self {
+        Self {
+            bpm: 120.0,
+            tick: 0,
+            playing: false,
+            sample_rate: 48_000.0,
+        }
+    }
+}
+impl MasterClock {
+    pub fn ticks_per_sample(&self) -> f64 {
+        self.bpm * PPQ as f64 / (60.0 * self.sample_rate.max(1.0))
+    }
+    pub fn samples_per_step(&self, steps_per_quarter: u32) -> f64 {
+        self.sample_rate * 60.0 / self.bpm.max(1.0) / steps_per_quarter.max(1) as f64
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub start_tick: u64,
+    pub length_ticks: u64,
+    pub pattern_index: usize,
+}
